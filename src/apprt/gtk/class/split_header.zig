@@ -83,7 +83,6 @@ pub const SplitHeader = extern struct {
     const CustomColors = struct {
         bg: gdk.RGBA,
         fg: gdk.RGBA,
-        btn: gdk.RGBA,
         bold: bool,
         italic: bool,
     };
@@ -172,7 +171,6 @@ pub const SplitHeader = extern struct {
         header: *Self,
         btn_bg: *gtk.ColorDialogButton,
         btn_fg: *gtk.ColorDialogButton,
-        btn_btn: *gtk.ColorDialogButton,
         chk_bold: *gtk.CheckButton,
         chk_italic: *gtk.CheckButton,
     };
@@ -197,7 +195,6 @@ pub const SplitHeader = extern struct {
         // Default initial colors: derive from current custom state if any.
         const init_bg = if (priv.custom_colors) |c| c.bg else gdk.RGBA{ .f_red = 0.122, .f_green = 0.122, .f_blue = 0.122, .f_alpha = 1.0 };
         const init_fg = if (priv.custom_colors) |c| c.fg else gdk.RGBA{ .f_red = 1.0, .f_green = 1.0, .f_blue = 1.0, .f_alpha = 1.0 };
-        const init_btn = if (priv.custom_colors) |c| c.btn else gdk.RGBA{ .f_red = 0.8, .f_green = 0.8, .f_blue = 0.8, .f_alpha = 1.0 };
         const init_bold = if (priv.custom_colors) |c| c.bold else false;
         const init_italic = if (priv.custom_colors) |c| c.italic else false;
 
@@ -208,10 +205,6 @@ pub const SplitHeader = extern struct {
         dialog.setResponseAppearance("apply", .suggested);
         dialog.setDefaultResponse("apply");
         dialog.setCloseResponse("cancel");
-
-        // Shared ColorDialog (no title needed per-button; each button shows its own).
-        const color_dialog = gtk.ColorDialog.new();
-        defer color_dialog.as(gobject.Object).unref();
 
         // Outer vertical box
         const vbox = gtk.Box.new(.vertical, 8);
@@ -225,7 +218,7 @@ pub const SplitHeader = extern struct {
         const lbl_bg = gtk.Label.new("Background");
         lbl_bg.as(gtk.Widget).setHalign(.start);
         lbl_bg.as(gtk.Widget).setHexpand(1);
-        const btn_bg = gtk.ColorDialogButton.new(color_dialog);
+        const btn_bg = gtk.ColorDialogButton.new(gtk.ColorDialog.new());
         btn_bg.setRgba(&init_bg);
         row_bg.append(lbl_bg.as(gtk.Widget));
         row_bg.append(btn_bg.as(gtk.Widget));
@@ -236,22 +229,11 @@ pub const SplitHeader = extern struct {
         const lbl_fg = gtk.Label.new("Title Text");
         lbl_fg.as(gtk.Widget).setHalign(.start);
         lbl_fg.as(gtk.Widget).setHexpand(1);
-        const btn_fg = gtk.ColorDialogButton.new(color_dialog);
+        const btn_fg = gtk.ColorDialogButton.new(gtk.ColorDialog.new());
         btn_fg.setRgba(&init_fg);
         row_fg.append(lbl_fg.as(gtk.Widget));
         row_fg.append(btn_fg.as(gtk.Widget));
         vbox.append(row_fg.as(gtk.Widget));
-
-        // -- Button color row --
-        const row_btn = gtk.Box.new(.horizontal, 8);
-        const lbl_btn = gtk.Label.new("Button Color");
-        lbl_btn.as(gtk.Widget).setHalign(.start);
-        lbl_btn.as(gtk.Widget).setHexpand(1);
-        const btn_btn = gtk.ColorDialogButton.new(color_dialog);
-        btn_btn.setRgba(&init_btn);
-        row_btn.append(lbl_btn.as(gtk.Widget));
-        row_btn.append(btn_btn.as(gtk.Widget));
-        vbox.append(row_btn.as(gtk.Widget));
 
         // -- Style row --
         const row_style = gtk.Box.new(.horizontal, 16);
@@ -280,7 +262,6 @@ pub const SplitHeader = extern struct {
             .header = self,
             .btn_bg = btn_bg,
             .btn_fg = btn_fg,
-            .btn_btn = btn_btn,
             .chk_bold = chk_bold,
             .chk_italic = chk_italic,
         };
@@ -327,7 +308,6 @@ pub const SplitHeader = extern struct {
         const colors = CustomColors{
             .bg = s.btn_bg.getRgba().*,
             .fg = s.btn_fg.getRgba().*,
-            .btn = s.btn_btn.getRgba().*,
             .bold = s.chk_bold.getActive() != 0,
             .italic = s.chk_italic.getActive() != 0,
         };
@@ -360,8 +340,7 @@ pub const SplitHeader = extern struct {
         const font_weight: []const u8 = if (colors.bold) "bold" else "normal";
         const css = std.mem.printSentinel(
             &buf,
-            ".{s} {{ background-color: rgba({d},{d},{d},{d:.3}); color: rgba({d},{d},{d},{d:.3}); font-style: {s}; font-weight: {s}; }}" ++
-                " .{s} button {{ color: rgba({d},{d},{d},{d:.3}); }}",
+            ".{s} {{ background-color: rgba({d},{d},{d},{d:.3}); color: rgba({d},{d},{d},{d:.3}); font-style: {s}; font-weight: {s}; }}",
             .{
                 css_class_slice,
                 @as(u8, @intFromFloat(colors.bg.f_red * 255)),
@@ -374,11 +353,6 @@ pub const SplitHeader = extern struct {
                 colors.fg.f_alpha,
                 font_style,
                 font_weight,
-                css_class_slice,
-                @as(u8, @intFromFloat(colors.btn.f_red * 255)),
-                @as(u8, @intFromFloat(colors.btn.f_green * 255)),
-                @as(u8, @intFromFloat(colors.btn.f_blue * 255)),
-                colors.btn.f_alpha,
             },
             0,
         ) catch return;
