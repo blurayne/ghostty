@@ -20,7 +20,7 @@ pub const Range = struct {
 /// for a title search box.
 pub fn find(haystack: []const u8, needle: []const u8) ?Range {
     if (needle.len == 0) return null;
-    const idx = std.ascii.indexOfIgnoreCase(haystack, needle) orelse return null;
+    const idx = std.ascii.findIgnoreCase(haystack, needle) orelse return null;
     return .{ .start = idx, .end = idx + needle.len };
 }
 

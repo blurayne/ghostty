@@ -598,7 +598,7 @@ pub const SplitFocus = extern struct {
         // would otherwise read "~/src (~/src)".
         if (if (item.pwdIsRedundant()) null else item.getPwd()) |pwd| {
             var buf: [std.fs.max_path_bytes + 2]u8 = undefined;
-            const text = std.fmt.bufPrintZ(&buf, "({s})", .{pwd}) catch pwd;
+            const text = std.mem.printSentinel(&buf, "({s})", .{pwd}, 0) catch pwd;
             pwd_label.setText(text.ptr);
             setHighlight(pwd_label, text, needle);
             pwd_label.as(gtk.Widget).setVisible(1);

@@ -51,15 +51,7 @@ pub fn init(
     const install_artifact = b.addInstallArtifact(exe, .{});
 
     // Aggregate step
-    const agg = b.allocator.create(std.Build.Step) catch @panic("OOM");
-    agg.* = std.Build.Step.init(.{
-        .id = .custom,
-        .name = "ghostty-lsp-all",
-        .owner = b,
-        .makeFn = struct {
-            fn make(_: *std.Build.Step, _: std.Build.Step.MakeOptions) anyerror!void {}
-        }.make,
-    });
+    const agg = b.step("ghostty-lsp-all", "Build and install the Ghostty LSP");
     agg.dependOn(&install_artifact.step);
 
     return .{

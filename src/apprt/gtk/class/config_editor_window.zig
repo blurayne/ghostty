@@ -129,18 +129,18 @@ pub const ConfigEditorWindow = extern struct {
         // @field() with comptime-known names, then match to our metadata array.
         @setEvalBranchQuota(100_000);
         comptime var meta_idx: usize = 0;
-        inline for (@typeInfo(configpkg.Config).@"struct".fields) |struct_field| {
+        inline for (@typeInfo(configpkg.Config).@"struct".field_names, @typeInfo(configpkg.Config).@"struct".field_types) |struct_field_name, struct_field_type| {
             // Skip internal fields (name starts with '_').
-            if (comptime struct_field.name[0] == '_') continue;
+            if (comptime struct_field_name[0] == '_') continue;
 
             // Serialize the current value for this field.
             var buf: std.Io.Writer.Allocating = .init(alloc);
             defer buf.deinit();
 
             configpkg.formatEntry(
-                struct_field.type,
-                struct_field.name,
-                @field(live_config.*, struct_field.name),
+                struct_field_type,
+                struct_field_name,
+                @field(live_config.*, struct_field_name),
                 &buf.writer,
             ) catch {};
 
@@ -252,14 +252,14 @@ pub const ConfigEditorWindow = extern struct {
         // Always check the key name.
         if (entry.propGetKeyName()) |key_z| {
             const key = std.mem.span(key_z.ptr);
-            if (std.ascii.indexOfIgnoreCase(key, search) != null) return 1;
+            if (std.ascii.findIgnoreCase(key, search) != null) return 1;
         }
 
         // If enabled, also check the current value.
         if (priv.search_values_check.as(gtk.CheckButton).getActive() != 0) {
             if (entry.getCurrentValue()) |val_z| {
                 const val = std.mem.span(val_z.ptr);
-                if (std.ascii.indexOfIgnoreCase(val, search) != null) return 1;
+                if (std.ascii.findIgnoreCase(val, search) != null) return 1;
             }
         }
 
@@ -452,8 +452,8 @@ pub const ConfigEditorWindow = extern struct {
 
         var store_idx: u32 = 0;
         @setEvalBranchQuota(100_000);
-        inline for (@typeInfo(configpkg.Config).@"struct".fields) |struct_field| {
-            if (comptime struct_field.name[0] == '_') continue;
+        inline for (@typeInfo(configpkg.Config).@"struct".field_names, @typeInfo(configpkg.Config).@"struct".field_types) |struct_field_name, struct_field_type| {
+            if (comptime struct_field_name[0] == '_') continue;
             if (store_idx >= n) break;
 
             if (model.getItem(store_idx)) |raw_obj| {
@@ -464,9 +464,9 @@ pub const ConfigEditorWindow = extern struct {
                     defer buf.deinit();
 
                     configpkg.formatEntry(
-                        struct_field.type,
-                        struct_field.name,
-                        @field(new_core_config, struct_field.name),
+                        struct_field_type,
+                        struct_field_name,
+                        @field(new_core_config, struct_field_name),
                         &buf.writer,
                     ) catch {};
 
@@ -1002,11 +1002,11 @@ pub const ConfigEditorWindow = extern struct {
         const rgba = btn.getRgba();
         // Format as #rrggbb hex string.
         var hex_buf: [8]u8 = undefined;
-        const hex = std.fmt.bufPrintZ(&hex_buf, "#{x:0>2}{x:0>2}{x:0>2}", .{
+        const hex = std.mem.printSentinel(&hex_buf, "#{x:0>2}{x:0>2}{x:0>2}", .{
             @as(u8, @intFromFloat(rgba.f_red * 255.0)),
             @as(u8, @intFromFloat(rgba.f_green * 255.0)),
             @as(u8, @intFromFloat(rgba.f_blue * 255.0)),
-        }) catch return;
+        }, 0) catch return;
         entry.setCurrentValue(hex);
         entry.setDirty(true);
     }
@@ -1151,7 +1151,9 @@ pub const ConfigEditorWindow = extern struct {
     ) callconv(.c) void {
         _ = self;
         const app = Application.default();
-        _ = app.core().mailbox.push(global.io(), .{ .open_config = .os_open }, .forever);
+        _ = app.performAction(.app, .open_config, .os_open) catch |err| {
+            log.warn("error opening config err={}", .{err});
+        };
     }
 
     fn onReloadClicked(

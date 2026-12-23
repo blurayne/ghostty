@@ -114,7 +114,7 @@ pub fn parse(
 
             // Add our diagnostic
             try dst._diagnostics.append(arena_alloc, .{
-                .key = try arena_alloc.dupeZ(u8, arg),
+                .key = try arena_alloc.dupeSentinel(u8, arg, 0),
                 .message = "invalid field",
                 .location = try diags.Location.fromIter(iter, arena_alloc),
             });
@@ -133,14 +133,26 @@ pub fn parse(
             break :value null;
         };
 
-        parseIntoField(T, arena_alloc, dst, key, value) catch |err| err: {
+        parseIntoField(T, arena_alloc, dst, key, value) catch |parse_err| err: {
+            // Include compatibility errors and keep the diagnostic switch open
+            // even when the destination only returns a subset of these errors.
+            const ErrSet = @TypeOf(parse_err) || CompatibilityError || Error || error{Unknown};
+            var err: ErrSet = parse_err;
+
+            // An allocation failure is not a reason to try a compatibility handler.
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+
             // If we get an error parsing a field, then we try to fall
             // back to compatibility handlers if able.
             if (@hasDecl(T, "compatibility")) {
                 // If we have a compatibility handler for this key, then
                 // we call it and see if it handles the error.
-                if (T.compatibility.get(key)) |handler| {
-                    if (handler(dst, arena_alloc, key, value)) {
+                if (T.compatibility.get(key)) |handler| compat: {
+                    const handled = handler(dst, arena_alloc, key, value) catch |compat_error| {
+                        err = compat_error;
+                        break :compat;
+                    };
+                    if (handled) {
                         log.info(
                             "compatibility handler for {s} handled error, you may be using a deprecated field: {}",
                             .{ key, err },
@@ -152,18 +164,14 @@ pub fn parse(
 
             if (comptime !canTrackDiags(T)) return err;
 
-            // The error set is dependent on comptime T, so we always add
-            // an extra error so we can have the "else" below.
-            const ErrSet = @TypeOf(err) || error{ Unknown, OutOfMemory } || Error;
-            const message: [:0]const u8 = switch (@as(ErrSet, @errorCast(err))) {
+            const message: [:0]const u8 = switch (err) {
                 // OOM is not recoverable since we need to allocate to
                 // track more error messages.
                 error.OutOfMemory => return err,
                 error.InvalidField => "unknown field",
                 error.ValueRequired => formatValueRequired(T, arena_alloc, key) catch "value required",
                 error.InvalidValue => formatInvalidValue(T, arena_alloc, key, value) catch "invalid value",
-                else => try std.fmt.allocPrintSentinel(
-                    arena_alloc,
+                else => try arena_alloc.printSentinel(
                     "unknown error {}",
                     .{err},
                     0,
@@ -172,13 +180,19 @@ pub fn parse(
 
             // Add our diagnostic
             try dst._diagnostics.append(arena_alloc, .{
-                .key = try arena_alloc.dupeZ(u8, key),
+                .key = try arena_alloc.dupeSentinel(u8, key, 0),
                 .message = message,
                 .location = try diags.Location.fromIter(iter, arena_alloc),
             });
         };
     }
 }
+
+pub const CompatibilityError = error{
+    OutOfMemory,
+    ValueRequired,
+    InvalidValue,
+};
 
 /// The function type for a compatibility handler. The compatibility
 /// handler is documented in the `parse` function documentation.
@@ -188,17 +202,15 @@ pub fn parse(
 /// naturally occurring error will continue to be processed as if
 /// this compatibility handler was not present.
 ///
-/// Compatibility handlers aren't allowed to return errors because
-/// they're generally only called in error cases, so we already have
-/// an error message to show users. If there is an error in handling
-/// the compatibility, then the handler should return false.
+/// If a handler recognizes the deprecated setting but cannot parse its
+/// value, its error is used instead of the original parsing error.
 pub fn CompatibilityHandler(comptime T: type) type {
     return *const fn (
         dst: *T,
         alloc: Allocator,
         key: []const u8,
         value: ?[]const u8,
-    ) bool;
+    ) CompatibilityError!bool;
 }
 
 /// Convenience function to create a compatibility handler that
@@ -215,16 +227,14 @@ pub fn compatibilityRenamed(
             alloc: Allocator,
             key: []const u8,
             value: ?[]const u8,
-        ) bool {
+        ) CompatibilityError!bool {
             _ = key;
-
             parseIntoField(T, alloc, dst, to, value) catch |err| {
-                log.warn("error parsing renamed field {s}: {}", .{
-                    to,
-                    err,
-                });
-
-                return false;
+                return switch (@as(@TypeOf(err) || CompatibilityError, err)) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.ValueRequired => error.ValueRequired,
+                    else => error.InvalidValue,
+                };
             };
 
             return true;
@@ -272,14 +282,14 @@ fn formatValues(
 ) std.Io.Writer.Error!void {
     @setEvalBranchQuota(2000);
     const typeinfo = @typeInfo(T);
-    inline for (typeinfo.@"struct".fields) |f| {
-        if (std.mem.eql(u8, key, f.name)) {
-            switch (@typeInfo(f.type)) {
+    inline for (typeinfo.@"struct".field_names, typeinfo.@"struct".field_types) |f, f_type| {
+        if (std.mem.eql(u8, key, f)) {
+            switch (@typeInfo(f_type)) {
                 .@"enum" => |e| {
                     try writer.print(", valid values are: ", .{});
-                    inline for (e.fields, 0..) |field, i| {
+                    inline for (e.field_names, 0..) |field, i| {
                         if (i != 0) try writer.print(", ", .{});
-                        try writer.print("{s}", .{field.name});
+                        try writer.print("{s}", .{field});
                     }
                 },
                 else => {},
@@ -309,14 +319,14 @@ pub fn parseIntoField(
     const info = @typeInfo(T);
     assert(info == .@"struct");
 
-    inline for (info.@"struct".fields) |field| {
-        if (field.name[0] != '_' and mem.eql(u8, field.name, key)) {
+    inline for (info.@"struct".field_names, info.@"struct".field_types, info.@"struct".field_attrs) |field, field_type, field_attrs| {
+        if (field[0] != '_' and mem.eql(u8, field, key)) {
             // For optional fields, we just treat it as the child type.
             // This lets optional fields default to null but get set by
             // the CLI.
-            const Field = switch (@typeInfo(field.type)) {
+            const Field = switch (@typeInfo(field_type)) {
                 .optional => |opt| opt.child,
-                else => field.type,
+                else => field_type,
             };
             const fieldInfo = @typeInfo(Field);
             const canHaveDecls = fieldInfo == .@"struct" or
@@ -329,12 +339,11 @@ pub fn parseIntoField(
                 if (v.len != 0) break :default;
                 // Set default value if possible.
                 if (canHaveDecls and @hasDecl(Field, "init")) {
-                    try @field(dst, field.name).init(alloc);
+                    try @field(dst, field).init(alloc);
                     return;
                 }
-                const raw = field.default_value_ptr orelse break :default;
-                const ptr: *const field.type = @ptrCast(@alignCast(raw));
-                @field(dst, field.name) = ptr.*;
+                const default = field_attrs.defaultValue(field_type) orelse break :default;
+                @field(dst, field) = default;
                 return;
             }
 
@@ -343,21 +352,21 @@ pub fn parseIntoField(
             if (canHaveDecls) {
                 if (@hasDecl(Field, "parseCLI")) {
                     const fnInfo = @typeInfo(@TypeOf(Field.parseCLI)).@"fn";
-                    switch (fnInfo.params.len) {
+                    switch (fnInfo.param_types.len) {
                         // 1 arg = (input) => output
-                        1 => @field(dst, field.name) = try Field.parseCLI(value),
+                        1 => @field(dst, field) = try Field.parseCLI(value),
 
                         // 2 arg = (self, input) => void
-                        2 => switch (@typeInfo(field.type)) {
+                        2 => switch (@typeInfo(field_type)) {
                             .@"struct",
                             .@"union",
                             .@"enum",
-                            => try @field(dst, field.name).parseCLI(value),
+                            => try @field(dst, field).parseCLI(value),
 
                             // If the field is optional and set, then we use
                             // the pointer value directly into it. If its not
                             // set we need to create a new instance.
-                            .optional => if (@field(dst, field.name)) |*v| {
+                            .optional => if (@field(dst, field)) |*v| {
                                 try v.parseCLI(value);
                             } else {
                                 // Note: you cannot do @field(dst, name) = undefined
@@ -365,25 +374,25 @@ pub fn parseIntoField(
                                 // in ReleaseFast modes.
                                 var tmp: Field = undefined;
                                 try tmp.parseCLI(value);
-                                @field(dst, field.name) = tmp;
+                                @field(dst, field) = tmp;
                             },
 
                             else => @compileError("unexpected field type"),
                         },
 
                         // 3 arg = (self, alloc, input) => void
-                        3 => switch (@typeInfo(field.type)) {
+                        3 => switch (@typeInfo(field_type)) {
                             .@"struct",
                             .@"union",
                             .@"enum",
-                            => try @field(dst, field.name).parseCLI(alloc, value),
+                            => try @field(dst, field).parseCLI(alloc, value),
 
-                            .optional => if (@field(dst, field.name)) |*v| {
+                            .optional => if (@field(dst, field)) |*v| {
                                 try v.parseCLI(alloc, value);
                             } else {
                                 var tmp: Field = undefined;
                                 try tmp.parseCLI(alloc, value);
-                                @field(dst, field.name) = tmp;
+                                @field(dst, field) = tmp;
                             },
 
                             else => @compileError("unexpected field type"),
@@ -397,7 +406,7 @@ pub fn parseIntoField(
             }
 
             // No parseCLI, magic the value based on the type
-            @field(dst, field.name) = switch (Field) {
+            @field(dst, field) = switch (Field) {
                 []const u8 => value: {
                     const slice = value orelse return error.ValueRequired;
                     const buf = try alloc.alloc(u8, slice.len);
@@ -479,12 +488,12 @@ pub fn parseTaggedUnion(comptime T: type, alloc: Allocator, v: []const u8) !T {
     const value = if (colon_idx < v.len) v[colon_idx + 1 ..] else "";
 
     // Find the field in the union that matches the tag.
-    inline for (info.fields) |field| {
-        if (mem.eql(u8, field.name, tag_str)) {
+    inline for (info.field_names, info.field_types) |field_name, field_type| {
+        if (mem.eql(u8, field_name, tag_str)) {
             // Special case void types where we don't need a value.
-            if (field.type == void) {
+            if (field_type == void) {
                 if (value.len > 0) return error.InvalidValue;
-                return @unionInit(T, field.name, {});
+                return @unionInit(T, field_name, {});
             }
 
             // We need to create a struct that looks like this union field.
@@ -492,17 +501,17 @@ pub fn parseTaggedUnion(comptime T: type, alloc: Allocator, v: []const u8) !T {
             const Target = @Struct(
                 .auto,
                 null,
-                &.{field.name},
-                &.{field.type},
-                &.{.{ .@"align" = @alignOf(field.type) }},
+                &.{field_name},
+                &.{field_type},
+                &.{.{ .@"align" = @alignOf(field_type) }},
             );
 
             // Parse the value into the struct
             var t: Target = undefined;
-            try parseIntoField(Target, alloc, &t, field.name, value);
+            try parseIntoField(Target, alloc, &t, field_name, value);
 
             // Build our union
-            return @unionInit(T, field.name, @field(t, field.name));
+            return @unionInit(T, field_name, @field(t, field_name));
         }
     }
 
@@ -534,8 +543,8 @@ pub fn parseAutoStruct(
 
     // Keep track of which fields were set so we can error if a required
     // field was not set.
-    const FieldSet = std.StaticBitSet(info.fields.len);
-    var fields_set: FieldSet = .initEmpty();
+    const FieldSet = std.bit_set.Static(info.field_names.len);
+    var fields_set: FieldSet = .empty;
 
     // We split each value by "," allowing for quoting and escaping.
     var iter: CommaSplitter = .init(v);
@@ -566,8 +575,8 @@ pub fn parseAutoStruct(
             break :value value;
         };
 
-        inline for (info.fields, 0..) |field, i| {
-            if (std.mem.eql(u8, field.name, key)) {
+        inline for (info.field_names, 0..) |field, i| {
+            if (std.mem.eql(u8, field, key)) {
                 try parseIntoField(T, alloc, &result, key, value);
                 fields_set.set(i);
                 continue :loop;
@@ -579,18 +588,16 @@ pub fn parseAutoStruct(
     }
 
     // Ensure all required fields are set
-    inline for (info.fields, 0..) |field, i| {
+    inline for (info.field_names, info.field_types, info.field_attrs, 0..) |field, field_type, field_attrs, i| {
         if (!fields_set.isSet(i)) {
-            @field(result, field.name) = default: {
+            @field(result, field) = default: {
                 // If we're given a default value then we inherit those.
                 // Otherwise we use the default values as specified by the
                 // struct.
                 if (default_) |default| {
-                    break :default @field(default, field.name);
+                    break :default @field(default, field);
                 } else {
-                    const default_ptr = field.default_value_ptr orelse return error.InvalidValue;
-                    const typed_ptr: *const field.type = @ptrCast(@alignCast(default_ptr));
-                    break :default typed_ptr.*;
+                    break :default field_attrs.defaultValue(field_type) orelse return error.InvalidValue;
                 }
             };
         }
@@ -609,9 +616,9 @@ pub fn parsePackedStruct(comptime T: type, v: []const u8) !T {
     // turn on or off all of the struct's fields.
     bools: {
         const b = parseBool(v) catch break :bools;
-        inline for (info.fields) |field| {
-            assert(field.type == bool);
-            @field(result, field.name) = b;
+        inline for (info.field_names, info.field_types) |field, field_type| {
+            assert(field_type == bool);
+            @field(result, field) = b;
         }
         return result;
     }
@@ -631,10 +638,10 @@ pub fn parsePackedStruct(comptime T: type, v: []const u8) !T {
             }
         };
 
-        inline for (info.fields) |field| {
-            assert(field.type == bool);
-            if (std.mem.eql(u8, field.name, part)) {
-                @field(result, field.name) = value;
+        inline for (info.field_names, info.field_types) |field, field_type| {
+            assert(field_type == bool);
+            if (std.mem.eql(u8, field, part)) {
+                @field(result, field) = value;
                 continue :loop;
             }
         }
@@ -837,7 +844,7 @@ test "parse: compatibility handler" {
             alloc: Allocator,
             key: []const u8,
             value: ?[]const u8,
-        ) bool {
+        ) CompatibilityError!bool {
             _ = alloc;
             if (std.mem.eql(u8, key, "a")) {
                 if (value) |v| {
@@ -888,6 +895,30 @@ test "parse: compatibility renamed" {
     try testing.expect(data._arena != null);
     try testing.expect(data.a);
     try testing.expect(data.b);
+}
+
+test "parse: compatibility renamed propagates allocation failure" {
+    const testing = std.testing;
+    var data: struct {
+        a: ?[]const u8 = null,
+        _arena: ?ArenaAllocator = null,
+
+        pub const compatibility: std.StaticStringMap(
+            CompatibilityHandler(@This()),
+        ) = .initComptime(&.{
+            .{ "old", compatibilityRenamed(@This(), "a") },
+        });
+    } = .{};
+
+    var iter = try std.process.Args.IteratorGeneral(.{}).init(
+        testing.allocator,
+        "--old=value",
+    );
+    defer iter.deinit();
+
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, parse(@TypeOf(data), failing.allocator(), &data, &iter));
+    try testing.expect(data._arena == null);
 }
 
 test "parseIntoField: ignore underscore-prefixed fields" {
@@ -1411,7 +1442,11 @@ pub const LineIterator = struct {
 
     /// This is the buffer where we store the current entry that
     /// is formatted to be compatible with the parse function.
-    entry: [MAX_LINE_SIZE]u8 = [_]u8{ '-', '-' } ++ ([_]u8{0} ** (MAX_LINE_SIZE - 2)),
+    entry: [MAX_LINE_SIZE]u8 = entry: {
+        var buf: [MAX_LINE_SIZE]u8 = @splat(0);
+        @memcpy(buf[0..2], "--");
+        break :entry buf;
+    },
 
     pub fn init(reader: *std.Io.Reader) Self {
         return .{ .r = reader };

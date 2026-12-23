@@ -68,14 +68,15 @@ test {
     _ = uri;
     _ = shell;
 
-    if (comptime builtin.os.tag == .linux) {
+    if (comptime builtin.target.os.tag == .linux) {
         _ = kernel_info;
 
         // flatpak.zig imports gio_c, which only exists in a -Dflatpak=true
         // build, so only pull its tests in when we have it.
         if (comptime build_config.flatpak) _ = flatpak;
-    } else if (comptime builtin.os.tag.isDarwin()) {
+    } else if (comptime builtin.target.os.tag.isDarwin()) {
         _ = mach;
         _ = macos;
+        _ = CFReleaseThread;
     }
 }

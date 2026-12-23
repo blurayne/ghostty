@@ -73,20 +73,39 @@ pub const ImageStorage = struct {
     const ImageMap = std.AutoHashMapUnmanaged(u32, Image);
     const PlacementMap = std.AutoHashMapUnmanaged(PlacementKey, Placement);
 
-    /// Dirty is set to true if placements or images change. This is
-    /// purely informational for the renderer and doesn't affect the
-    /// correctness of the program. The renderer must set this to false
-    /// if it cares about this value.
+    /// A change counter for anything that can affect how images are
+    /// drawn. It changes when images or placements are added, removed,
+    /// or modified, and also when placements move on screen without
+    /// changing, such as during scrolling, resizing, or erasing history.
     ///
-    /// Note that dirty is also set by scrolling and resizing (outside
-    /// of this struct) because those move placement pins, even though
-    /// the set of images/placements itself is unchanged. See generation
-    /// for a signal that only tracks content mutations.
+    /// The counter is never reset. Instead, each consumer keeps the last
+    /// value it saw and compares it to the current value. Because nothing
+    /// clears the counter, any number of consumers can watch the same
+    /// storage independently. Within Ghostty, only `RenderState` reads
+    /// it, to know when to position its placements again. A renderer
+    /// should watch `RenderState.imagePlacementsGeneration` instead. For
+    /// example, a consumer of the storage would do:
     ///
-    /// Invariant: dirty is always set when generation changes
-    /// (markMutated sets both); dirty set without a generation change
-    /// means a geometry-only event.
-    dirty: bool = false,
+    ///     if (storage.dirty != self.last_dirty) {
+    ///         self.last_dirty = storage.dirty;
+    ///         self.rebuildPlacements(storage);
+    ///     }
+    ///
+    /// Only compare values for equality. The counter wraps around on
+    /// overflow, so "greater than" has no meaning.
+    ///
+    /// The difference from `generation` is that `generation` only
+    /// changes when the contents change. Every change to `generation`
+    /// also changes `dirty`, so if `dirty` changed but `generation` did
+    /// not, the images and placements are the same and only their
+    /// positions on screen may have moved.
+    ///
+    /// Update this with `markDirty` or `markMutated` rather than writing
+    /// it directly. There are two exceptions. `Terminal.switchScreen`
+    /// sets the new screen's counter past the old screen's so that a
+    /// consumer can never see the same value on both screens, and
+    /// `Screen.reset` carries the counter over to the new storage.
+    dirty: u64 = 0,
 
     /// Generation stamp of the last content mutation to this storage:
     /// any image transmit/replace, placement add, or delete of either.
@@ -102,6 +121,20 @@ pub const ImageStorage = struct {
     ///
     /// This field must only be written via markMutated.
     generation: u64 = 0,
+
+    /// The storage generation at the end of the last animationTick
+    /// that found nothing to play. Null if the last tick found
+    /// something to play, or if no tick has run yet.
+    ///
+    /// This lets animationTick skip walking every image when nothing
+    /// changed since it last found nothing to play. That shortcut is
+    /// safe for two reasons. First, every change that can start an
+    /// animation updates the generation through markMutated. That
+    /// includes animation commands, new frames, new placements,
+    /// replaced images and finished image loads. Second, none of the
+    /// reasons an image doesn't animate go away just because time
+    /// passes.
+    animation_idle_generation: ?u64 = null,
 
     /// This is the next automatically assigned image ID for images
     /// transmitted without an ID or number. We start mid-way through
@@ -121,7 +154,12 @@ pub const ImageStorage = struct {
     /// The set of placements for loaded images.
     placements: PlacementMap = .{},
 
-    /// Non-null if there is an in-progress loading image.
+    /// The chunked image or animation frame load that is in progress,
+    /// or null if there isn't one.
+    ///
+    /// A load starts when a direct (t=d) transmission arrives with m=1
+    /// and ends when its final chunk (m=0) arrives. It is abandoned early
+    /// by a delete command or by a transmission that uses another medium.
     loading: ?*LoadingImage = null,
 
     /// The limits of what medium types are allowed for image loading.
@@ -133,26 +171,61 @@ pub const ImageStorage = struct {
     total_bytes: usize = 0,
     total_limit: usize = 320 * 1000 * 1000, // 320MB
 
-    /// Identifies one exact pending image transmission. The generation is
-    /// assigned by this storage when the pending image is inserted, so a
-    /// later replacement of the same ID cannot consume stale payload bytes.
+    /// A ticket for attaching pixels to an image that was added before its
+    /// pixels arrived. `addPendingImage` returns one.
+    ///
+    /// A pending image takes part in storage like any other image. It can
+    /// be placed, queried and evicted, and its full size is reserved
+    /// against the storage limit. It just has nothing to draw yet. When
+    /// the pixels arrive, `complete` attaches them, and `completeFrame`
+    /// does the same for the image's pending animation frames.
+    ///
+    /// The ticket only works for the exact image it was issued for. If
+    /// the image was deleted, evicted, or replaced by a new transmission
+    /// with the same ID in the meantime, completing it does nothing and
+    /// returns false. That way, pixels that arrive late can never end up
+    /// on the wrong image.
+    ///
+    /// ```zig
+    /// const ticket = try storage.addPendingImage(io, alloc, screen, .{
+    ///     .id = 1,
+    ///     .width = 2,
+    ///     .height = 2,
+    ///     .format = .rgba,
+    ///     .data = .{ .pending = 16 },
+    /// });
+    ///
+    /// // ... later, once the 16 bytes of pixels have arrived ...
+    ///
+    /// if (!ticket.complete(&storage, io, pixels)) {
+    ///     // The image is gone or was replaced, so the pixels are still ours.
+    ///     alloc.free(pixels);
+    /// }
+    /// ```
     pub const PendingImage = struct {
+        /// The ID of the pending image.
         id: u32,
-        generation: u64,
 
-        /// Attach owned decoded bytes if this exact pending transmission is
-        /// still resident. On true, storage owns `data`; on false, the caller
-        /// retains ownership. Completion preserves the image generation (and
-        /// therefore eviction age) while marking storage content as mutated.
+        /// The `Image.transmission` of the pending image, which tells it
+        /// apart from any later image with the same ID.
+        transmission: u64,
+
+        /// Attach the image's decoded pixels.
+        ///
+        /// Returns true if the image is still the one this ticket was
+        /// issued for, its pixels are still pending, and `data` has
+        /// exactly the expected length. The storage then owns `data`.
+        /// Otherwise this returns false, changes nothing, and the caller
+        /// still owns `data`.
+        ///
+        /// Completing an image keeps its `generation`.
         pub fn complete(
             self: PendingImage,
             storage: *ImageStorage,
             io: std.Io,
             data: []const u8,
         ) bool {
-            const img = storage.images.getPtr(self.id) orelse return false;
-            if (img.generation != self.generation) return false;
-
+            const img = self.image(storage) orelse return false;
             const expected_len = switch (img.data) {
                 .complete => return false,
                 .pending => |len| len,
@@ -162,6 +235,54 @@ pub const ImageStorage = struct {
             img.data = .{ .complete = data };
             storage.markMutated(io);
             return true;
+        }
+
+        /// Attach the RGBA pixels of one pending animation frame.
+        ///
+        /// `number` is the frame number as the Kitty graphics protocol
+        /// counts frames, the same numbering `Image.frameData` uses.
+        /// Frame 1 is the image itself, so animation frames start at 2.
+        /// Use `complete` for frame 1.
+        ///
+        /// This follows the same rules as `complete`: it returns true and
+        /// takes ownership of `data` only if the image is still the one
+        /// this ticket was issued for, the frame is still pending, and
+        /// `data` has exactly the frame's length. The storage keeps
+        /// `data` mutable because later frame edits draw into it.
+        ///
+        /// If the completed frame is the one on screen, the image gets a
+        /// new `generation` so that renderers pick up the new pixels.
+        pub fn completeFrame(
+            self: PendingImage,
+            storage: *ImageStorage,
+            io: std.Io,
+            number: u32,
+            data: []u8,
+        ) bool {
+            if (number < 2) return false;
+            const img = self.image(storage) orelse return false;
+            const anim = img.animation orelse return false;
+            const index = number - 2;
+            if (index >= anim.frames.items.len) return false;
+            const frame = &anim.frames.items[index];
+            if (!frame.isPending()) return false;
+            if (data.len != frame.pending_len) return false;
+
+            frame.* = .{ .data = data, .gap_ms = frame.gap_ms };
+            if (anim.current_index == number - 1) {
+                storage.markImageContentChanged(io, img);
+            } else {
+                storage.markMutated(io);
+            }
+            return true;
+        }
+
+        /// The image this ticket was issued for, or null if it is no
+        /// longer in storage.
+        fn image(self: PendingImage, storage: *ImageStorage) ?*Image {
+            const img = storage.images.getPtr(self.id) orelse return null;
+            if (img.transmission != self.transmission) return null;
+            return img;
         }
     };
 
@@ -190,13 +311,25 @@ pub const ImageStorage = struct {
     /// the set of images or placements (or image contents), including
     /// the animation command handlers in graphics_exec.zig.
     ///
-    /// Do NOT call this for geometry-only events (scrolling, resizing,
-    /// screen switches); those must set only the dirty flag directly.
-    /// Bumping the generation for geometry changes would break the
-    /// contract that an unchanged generation means unchanged contents.
+    /// Do not call this when placements only move on screen (scrolling,
+    /// resizing, screen switches). Use `markDirty` for those. Changing
+    /// the generation there would break the promise that an unchanged
+    /// generation means unchanged contents.
     pub fn markMutated(self: *ImageStorage, io: std.Io) void {
-        self.dirty = true;
+        self.markDirty();
         self.generation = nextGeneration(io);
+    }
+
+    /// Record that placements may have moved on screen even though the
+    /// images and placements themselves did not change. This advances
+    /// `dirty` and leaves `generation` alone.
+    ///
+    /// Call this after anything that moves or removes the screen rows
+    /// placements are attached to, such as scrolling, resizing, erasing
+    /// history, or lowering the scrollback limit. If the images or
+    /// placements themselves changed, call `markMutated` instead.
+    pub fn markDirty(self: *ImageStorage) void {
+        self.dirty +%= 1;
     }
 
     /// Sets the limit in bytes for the total amount of image data that
@@ -228,6 +361,7 @@ pub const ImageStorage = struct {
         }
 
         self.total_limit = limit;
+        if (self.loading) |loading| loading.storage_limit = limit;
     }
 
     /// Returns the next ID to automatically assign to an image that
@@ -333,12 +467,16 @@ pub const ImageStorage = struct {
         // every add/replace a unique stamp even when the same image ID
         // is retransmitted with identical dimensions, so consumers
         // (e.g. renderer texture caches) can detect content changes.
+        // The transmission starts out with the same stamp and keeps it
+        // for the life of this image.
         self.markMutated(io);
         gop.value_ptr.generation = self.generation;
+        gop.value_ptr.transmission = self.generation;
     }
 
-    /// Add an image whose decoded payload bytes have not arrived yet.
-    /// Returns the token required to complete this exact transmission.
+    /// Add an image whose pixels have not arrived yet. `img.data` must be
+    /// `.pending` with the length of the decoded pixels. Returns the
+    /// ticket to attach those pixels later. See `PendingImage`.
     pub fn addPendingImage(
         self: *ImageStorage,
         io: std.Io,
@@ -349,7 +487,7 @@ pub const ImageStorage = struct {
         assert(img.data == .pending);
         try self.addImage(io, alloc, s, img);
         const stored = self.images.get(img.id).?;
-        return .{ .id = stored.id, .generation = stored.generation };
+        return .{ .id = stored.id, .transmission = stored.transmission };
     }
 
     /// Add a placement for a given image. The caller must verify in advance
@@ -371,12 +509,6 @@ pub const ImageStorage = struct {
             placement_id,
             p,
         });
-
-        // When we add a placement, take this opportunity to reap garbage.
-        // Garbage are placements that disappeared off scrollback (were
-        // pruned). We don't clear Kitty state in the hot path so we do
-        // this opportunistically here.
-        self.reapGarbagePlacements(io, s);
 
         // The important piece here is that the placement ID needs to
         // be marked internal if it is zero. This allows multiple placements
@@ -452,10 +584,12 @@ pub const ImageStorage = struct {
     /// once the rows have settled, making the result independent of the
     /// path taken. Every call must be paired with exactly one end().
     ///
-    /// Callers must skip this entirely when the scrolling region is the
-    /// full screen: a full-screen scroll moves placements with their
-    /// anchored rows (possibly into the scrollback) via pin tracking,
-    /// which already matches kitty's marginless scroll behavior.
+    /// If the scrolling region is the full screen, every placement moves
+    /// and only the top is clipped, since that's the only edge whose rows
+    /// are lost. Callers only need this to scroll up without scrollback.
+    /// Other full-screen scrolls move placements with their anchored rows
+    /// (possibly into the scrollback) via pin tracking, which already
+    /// matches kitty's marginless scroll behavior.
     pub fn scrollMarginsBegin(
         self: *ImageStorage,
         io: std.Io,
@@ -469,6 +603,10 @@ pub const ImageStorage = struct {
 
         const top: i64 = t.scrolling_region.top;
         const bottom: i64 = t.scrolling_region.bottom;
+        const full_screen = t.scrolling_region.top == 0 and
+            t.scrolling_region.bottom == t.rows - 1 and
+            t.scrolling_region.left == 0 and
+            t.scrolling_region.right == t.cols - 1;
 
         var mutated = false;
         var it = self.placements.iterator();
@@ -508,25 +646,30 @@ pub const ImageStorage = struct {
                 const image = self.images.get(entry.key_ptr.image_id) orelse break :inside;
                 const grid = p.gridSize(image, t);
 
-                // Unknown geometry (e.g. pixel sizes not yet reported)
-                // means we can't know the extent, so we can't consider
-                // the placement contained.
-                if (grid.rows == 0 or grid.cols == 0) break :inside;
+                if (!full_screen) {
+                    // Unknown geometry (e.g. pixel sizes not yet reported)
+                    // means we can't know the extent, so we can't consider
+                    // the placement contained.
+                    if (grid.rows == 0 or grid.cols == 0) break :inside;
 
-                // Only placements entirely within the scrolling region
-                // move. Kitty only has top/bottom margins so it only
-                // checks rows; the column check is our generalization
-                // for left/right margins and is trivially true for
-                // full-width regions.
-                if (y < top or y + grid.rows - 1 > bottom) break :inside;
-                const x: i64 = coord.x;
-                if (x < t.scrolling_region.left or
-                    @min(x + grid.cols - 1, @as(i64, t.cols) - 1) > t.scrolling_region.right) break :inside;
+                    // Only placements entirely within the scrolling region
+                    // move. Kitty only has top/bottom margins so it only
+                    // checks rows; the column check is our generalization
+                    // for left/right margins and is trivially true for
+                    // full-width regions.
+                    if (y < top or y + grid.rows - 1 > bottom) break :inside;
+                    const x: i64 = coord.x;
+                    if (x < t.scrolling_region.left or
+                        @min(x + grid.cols - 1, @as(i64, t.cols) - 1) > t.scrolling_region.right) break :inside;
+                }
 
                 const new_y: i64 = y + delta;
-                const rows: i64 = grid.rows;
+                const rows: i64 = @max(1, grid.rows);
                 const top_clip: i64 = @max(0, top - new_y);
-                const bottom_clip: i64 = @max(0, new_y + rows - 1 - bottom);
+                const bottom_clip: i64 = if (full_screen)
+                    0
+                else
+                    @max(0, new_y + rows - 1 - bottom);
                 const visible: bool = clip: {
                     if (top_clip >= rows or bottom_clip >= rows) break :clip false;
 
@@ -535,7 +678,7 @@ pub const ImageStorage = struct {
                             image,
                             t,
                             @intCast(top_clip),
-                            grid.rows,
+                            @intCast(rows),
                         )) break :clip false;
                         mutated = true;
                         final_y = top;
@@ -547,7 +690,7 @@ pub const ImageStorage = struct {
                             image,
                             t,
                             @intCast(bottom_clip),
-                            grid.rows,
+                            @intCast(rows),
                         )) break :clip false;
                         mutated = true;
                     }
@@ -558,7 +701,7 @@ pub const ImageStorage = struct {
 
                 // Scrolled or clipped entirely out of the region: the
                 // placement is deleted, like kitty. The image itself is
-                // retained for future placements.
+                // retained for future placements unless it's anonymous.
                 if (!visible) {
                     self.removePlacement(s, entry);
                     mutated = true;
@@ -595,7 +738,12 @@ pub const ImageStorage = struct {
     /// Virtual and relative placements have no tracked screen location and
     /// are never pruned themselves. Kitty removes placements once they
     /// scroll out of retained history.
-    fn reapGarbagePlacements(
+    ///
+    /// We don't do this while scrolling because that is a hot path. Call
+    /// it before a command looks up, adds or places an image instead, so
+    /// that the command never sees, or evicts a usable image to make room
+    /// for, something that can't be shown again.
+    pub fn reapGarbagePlacements(
         self: *ImageStorage,
         io: std.Io,
         s: *terminal.Screen,
@@ -621,6 +769,47 @@ pub const ImageStorage = struct {
         self.markMutated(io);
     }
 
+    /// Remove pin-backed placements anchored in the history rows that
+    /// `Screen.eraseHistory` is about to erase, from the top of history
+    /// through `bl` (or all of history if null), along with any relative
+    /// placements orphaned by that. This must be called before the rows
+    /// are erased: afterward, the tracked pins have been moved to the
+    /// top-left of the retained rows and are indistinguishable from
+    /// placements that were already there.
+    pub fn eraseHistory(
+        self: *ImageStorage,
+        io: std.Io,
+        s: *terminal.Screen,
+        bl: ?point.Point,
+    ) void {
+        const history_rows = s.pages.total_rows - s.pages.rows;
+        if (history_rows == 0) return;
+        const limit: usize = limit: {
+            const pt = bl orelse break :limit history_rows - 1;
+            const bl_pin = s.pages.pin(pt) orelse return;
+            const bl_pt = s.pages.pointFromPin(.history, bl_pin) orelse return;
+            break :limit bl_pt.coord().y;
+        };
+
+        var removed = false;
+        var it = self.placements.iterator();
+        while (it.next()) |entry| {
+            const pin = switch (entry.value_ptr.location) {
+                .pin => |pin| pin,
+                .virtual, .relative => continue,
+            };
+            const pt = s.pages.pointFromPin(.history, pin.*) orelse continue;
+            if (pt.coord().y > limit) continue;
+
+            self.removePlacement(s, entry);
+            removed = true;
+        }
+        if (!removed) return;
+
+        _ = self.removeOrphans(s, null);
+        self.markMutated(io);
+    }
+
     fn clearPlacements(self: *ImageStorage, s: *terminal.Screen) void {
         var it = self.placements.iterator();
         while (it.next()) |entry| entry.value_ptr.deinit(s);
@@ -635,14 +824,27 @@ pub const ImageStorage = struct {
         var it = self.placements.iterator();
         while (it.next()) |entry| {
             if (entry.key_ptr.image_id != image_id) continue;
-            self.removePlacement(s, entry);
+            self.removePlacementKeepImage(s, entry);
         }
     }
 
-    /// Remove a placement by its map entry, releasing any tracked pin
-    /// and keeping the image's placement count in sync. The entry must
+    /// Remove a placement by its map entry. If this was the last placement
+    /// of an anonymous image, the image is deleted too. The entry must
     /// point into the placements map (via iteration or getEntry).
     fn removePlacement(
+        self: *ImageStorage,
+        s: *terminal.Screen,
+        entry: PlacementMap.Entry,
+    ) void {
+        const image_id = entry.key_ptr.image_id;
+        self.removePlacementKeepImage(s, entry);
+        self.deleteIfUnusedAnonymous(s.alloc, image_id);
+    }
+
+    /// Remove a placement by its map entry, releasing any tracked pin
+    /// and keeping the image's placement count in sync. Only use this
+    /// when the caller goes on to replace or delete the image itself.
+    fn removePlacementKeepImage(
         self: *ImageStorage,
         s: *terminal.Screen,
         entry: PlacementMap.Entry,
@@ -736,19 +938,11 @@ pub const ImageStorage = struct {
     /// parent itself, and the resulting ancestor chain must be acyclic
     /// and within parent_chain_limit.
     pub fn resolveParent(
-        self: *ImageStorage,
-        io: std.Io,
-        s: *terminal.Screen,
+        self: *const ImageStorage,
         child: ?PlacementKey,
         parent_image_id: u32,
         parent_placement_id: u32,
     ) ParentError!PlacementKey {
-        // Reap placements whose content has been pruned from history
-        // before resolving: a pruned parent must be reported as missing,
-        // not accepted and then immediately reaped by addPlacement's own
-        // sweep, which would store an orphan.
-        self.reapGarbagePlacements(io, s);
-
         // If the parent doesn't exist we're already failed.
         if (!self.images.contains(parent_image_id)) {
             return error.ParentImageNotFound;
@@ -872,7 +1066,7 @@ pub const ImageStorage = struct {
         }
     }
 
-    /// Returns the placement that a unicode placeholder cell referencing
+    /// Returns the virtual placement a unicode placeholder cell referencing
     /// this image/placement ID pair targets, or null if there is none. A
     /// zero placement ID targets one of the image's virtual placements,
     /// chosen by PlacementId.preferredOver so the choice is stable (an
@@ -890,6 +1084,7 @@ pub const ImageStorage = struct {
                 .placement_id = .{ .tag = .external, .id = placement_id },
             };
             const p = self.placements.get(key) orelse return null;
+            if (p.location != .virtual) return null;
             return .{ .key = key, .placement = p };
         }
 
@@ -924,7 +1119,7 @@ pub const ImageStorage = struct {
         while (it.next()) |kv| {
             if (kv.value_ptr.number == image_number) {
                 if (newest == null or
-                    kv.value_ptr.generation > newest.?.generation)
+                    kv.value_ptr.transmission > newest.?.transmission)
                 {
                     newest = kv.value_ptr.*;
                 }
@@ -951,7 +1146,7 @@ pub const ImageStorage = struct {
         while (it.next()) |kv| {
             if (kv.value_ptr.number != image_number) continue;
             if (newest == null or
-                kv.value_ptr.generation > newest.?.generation)
+                kv.value_ptr.transmission > newest.?.transmission)
             {
                 newest = kv.value_ptr;
             }
@@ -1054,7 +1249,16 @@ pub const ImageStorage = struct {
     /// choosing. The same clock must be used for every call. The
     /// caller is expected to be the renderer, ticking once per frame
     /// build and scheduling a wakeup for the returned delay.
+    ///
+    /// When nothing is playing and the storage hasn't changed since
+    /// the last tick, this returns null right away instead of looking
+    /// at every image.
     pub fn animationTick(self: *ImageStorage, io: std.Io, now_ms: u64) ?u64 {
+        // Nothing changed since the last tick found nothing to play,
+        // so there is still nothing to play. See
+        // animation_idle_generation.
+        if (self.animation_idle_generation == self.generation) return null;
+
         var min_delay: ?u64 = null;
 
         var it = self.images.iterator();
@@ -1083,6 +1287,10 @@ pub const ImageStorage = struct {
             // The base pixel data hasn't arrived yet (e.g. an image
             // restored from a snapshot); nothing can be displayed.
             if (img.data.isPending()) continue;
+
+            // For the same reason, playback waits until every frame's
+            // pixels have arrived.
+            if (anim.hasPendingFrames()) continue;
 
             // A zero total duration means every frame is gapless and
             // no frame can ever be displayed, so the animation can
@@ -1160,6 +1368,15 @@ pub const ImageStorage = struct {
             }
         }
 
+        // Remember the generation only when nothing is playing. We
+        // read it after the loop because showing a new frame above
+        // changes it. That case always schedules another tick, so it
+        // never records a stale value here.
+        self.animation_idle_generation = if (min_delay == null)
+            self.generation
+        else
+            null;
+
         return min_delay;
     }
 
@@ -1180,14 +1397,26 @@ pub const ImageStorage = struct {
         // their images are reclaimable too.
         self.deleteVisiblePlacements(alloc, t, true);
         _ = self.removeOrphans(t.screens.active, null);
-        var image_it = self.images.iterator();
-        while (image_it.next()) |entry| {
-            self.deleteIfUnused(alloc, entry.key_ptr.*);
-        }
+        self.deleteUnplacedImages(io, alloc);
 
         // Mark mutated only if things changed.
         if (self.placements.count() != placements_before or
             self.images.count() != images_before) self.markMutated(io);
+    }
+
+    /// Delete every image that has no placement, even if it was sent with
+    /// an ID. Terminal clears (ED2 and ED3) do this, like Kitty.
+    pub fn deleteUnplacedImages(
+        self: *ImageStorage,
+        io: std.Io,
+        alloc: Allocator,
+    ) void {
+        const images_before = self.images.count();
+        var it = self.images.iterator();
+        while (it.next()) |entry| {
+            self.deleteIfUnused(alloc, entry.key_ptr.*);
+        }
+        if (self.images.count() != images_before) self.markMutated(io);
     }
 
     /// Delete placements, images.
@@ -1475,6 +1704,7 @@ pub const ImageStorage = struct {
         // unmatched selector must not free otherwise-unreferenced image data.
         // https://sw.kovidgoyal.net/kitty/graphics-protocol/#deleting-images
         if (delete_unused and matched) self.deleteIfUnused(alloc, image_id);
+        self.deleteIfUnusedAnonymous(alloc, image_id);
     }
 
     /// Delete an animation frame (d=f/F). Deletes never produce
@@ -1531,16 +1761,20 @@ pub const ImageStorage = struct {
 
         if (number == 1) {
             // Deleting the root frame promotes frame 2 to root. The
-            // promoted frame's bytes stay reserved; only the old root
-            // data is freed.
+            // promoted frame's bytes stay reserved and only the old root
+            // data is freed. If the promoted frame is still pending, the
+            // image's own pixels become pending.
             self.releaseAnimationBytes(img.data.len());
             img.data.deinit(alloc);
             const promoted = anim.frames.orderedRemove(0);
-            img.data = .{ .complete = promoted.data };
+            img.data = if (promoted.isPending())
+                .{ .pending = promoted.pending_len }
+            else
+                .{ .complete = promoted.data };
             anim.root_gap_ms = promoted.gap_ms;
         } else {
             const removed = anim.frames.orderedRemove(number - 2);
-            self.releaseAnimationBytes(removed.data.len);
+            self.releaseAnimationBytes(removed.storageSize());
             alloc.free(removed.data);
         }
 
@@ -1560,6 +1794,14 @@ pub const ImageStorage = struct {
             if (removed_idx < anim.current_index) anim.current_index -= 1;
             self.markMutated(io);
         }
+    }
+
+    /// Delete an image if it is unused and was sent without an ID or
+    /// number. The client never learns the ID we assign to such an image,
+    /// so it can't place it again.
+    pub fn deleteIfUnusedAnonymous(self: *ImageStorage, alloc: Allocator, image_id: u32) void {
+        const img = self.images.getPtr(image_id) orelse return;
+        if (img.metadata.implicit_id) self.deleteIfUnused(alloc, image_id);
     }
 
     /// Delete an image if it is unused.
@@ -1627,7 +1869,7 @@ pub const ImageStorage = struct {
 
         const Candidate = struct {
             id: u32,
-            generation: u64,
+            transmission: u64,
 
             // Lower values are evicted first:
             // 0: transient, unused
@@ -1639,7 +1881,7 @@ pub const ImageStorage = struct {
             fn init(img: *const Image) @This() {
                 return .{
                     .id = img.id,
-                    .generation = img.generation,
+                    .transmission = img.transmission,
                     .priority = (if (img.metadata.transient) @as(u2, 0) else @as(u2, 1)) +
                         (if (img.metadata.placement_count > 0) @as(u2, 2) else @as(u2, 0)),
                 };
@@ -1648,8 +1890,8 @@ pub const ImageStorage = struct {
             fn lessThan(lhs: @This(), rhs: @This()) bool {
                 if (lhs.priority != rhs.priority)
                     return lhs.priority < rhs.priority;
-                if (lhs.generation != rhs.generation)
-                    return lhs.generation < rhs.generation;
+                if (lhs.transmission != rhs.transmission)
+                    return lhs.transmission < rhs.transmission;
                 return lhs.id < rhs.id;
             }
         };
@@ -1682,7 +1924,7 @@ pub const ImageStorage = struct {
             var p_it = self.placements.iterator();
             while (p_it.next()) |entry| {
                 if (entry.key_ptr.image_id == c.id) {
-                    self.removePlacement(s, entry);
+                    self.removePlacementKeepImage(s, entry);
                 }
             }
 
@@ -1707,7 +1949,7 @@ pub const ImageStorage = struct {
     /// complete.
     pub const ScrollMargins = struct {
         screen: *terminal.Screen,
-        restores: std.ArrayListUnmanaged(Restore) = .empty,
+        restores: std.ArrayList(Restore) = .empty,
 
         const Restore = struct {
             pin: *PageList.Pin,
@@ -2018,19 +2260,38 @@ pub const ImageStorage = struct {
         ) bool {
             assert(count > 0 and count < span);
             const src = self.sourceRect(image);
-            const crop: u32 = if (self.rows > 0)
-                // Scaled placement: each grid row shows an equal
-                // fraction of the source.
-                @intCast(@as(u64, src.height) * count / span)
-            else
-                // Native size: each grid row shows one cell height of
-                // source pixels (kitty does the same).
-                saturatingMul(t.height_px / t.rows, count);
+
+            // Determine how many pixels to crop off the top of our source.
+            // We're clipping rows on the screen but the image may be scaled,
+            // so we need to find how many displayed pixels are in those rows
+            // and then convert that back to source pixels.
+            const crop: u32 = crop: {
+                const displayed = self.pixelSize(image, t).height;
+                const clipped = saturatingMul(
+                    t.height_px / t.rows,
+                    count,
+                ) -| self.cellOffset(t).y;
+
+                // Our height comes from the source, so always remove
+                // something or we'd never get smaller.
+                if (self.rows == 0) break :crop @max(1, scaleDimension(
+                    clipped,
+                    src.height,
+                    displayed,
+                ));
+
+                // Cell size is unknown, so split the source by rows.
+                if (displayed == 0) break :crop @intCast(@as(u64, src.height) * count / span);
+
+                break :crop @intCast(@as(u64, src.height) * clipped / displayed);
+            };
             if (crop >= src.height) return false;
             self.source_x = src.x;
             self.source_y = src.y + crop;
             self.source_width = src.width;
             self.source_height = src.height - crop;
+            // The offset was in the first row, which is now clipped.
+            self.y_offset = 0;
             if (self.rows > 0) self.rows -= count;
             return true;
         }
@@ -2055,13 +2316,23 @@ pub const ImageStorage = struct {
                 self.source_height = src.height - crop;
                 self.rows -= count;
             } else {
-                // The remaining rows can show this many source pixels,
-                // with the first cell losing cellOffset pixels to the
-                // placement's y offset.
-                const visible = saturatingMul(t.height_px / t.rows, span - count);
-                const offset = self.cellOffset(t).y;
-                if (visible <= offset) return false;
-                self.source_height = @min(src.height, visible - offset);
+                self.source_height = height: {
+                    // The remaining rows can show this many displayed pixels,
+                    // with the first cell losing cellOffset pixels to the
+                    // placement's y offset. The image is scaled if it has
+                    // columns, so convert that to source pixels.
+                    const visible = saturatingMul(
+                        t.height_px / t.rows,
+                        span - count,
+                    ) -| self.cellOffset(t).y;
+                    const height = std.math.divTrunc(
+                        u64,
+                        @as(u64, visible) * src.height,
+                        self.pixelSize(image, t).height,
+                    ) catch return false;
+                    if (height == 0) return false;
+                    break :height @intCast(@min(height, src.height));
+                };
             }
             self.source_x = src.x;
             self.source_y = src.y;
@@ -2121,6 +2392,13 @@ fn trackPin(
     return try t.screens.active.pages.trackPin(t.screens.active.pages.pin(.{
         .active = pt,
     }).?);
+}
+
+/// A bunch of stars for a bunch of tests
+fn stars() []u8 {
+    const result = std.testing.allocator.alloc(u8, 64) catch @panic("OOM");
+    @memset(result, '*');
+    return result;
 }
 
 test "storage: add placement with zero placement id" {
@@ -2191,7 +2469,7 @@ test "storage: replacing placement releases tracked pin" {
     );
 }
 
-test "storage: adding placement reclaims garbage placements" {
+test "storage: reap reclaims garbage placements" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -2208,6 +2486,7 @@ test "storage: adding placement reclaims garbage placements" {
         .location = .{ .pin = old_pin },
     });
     old_pin.garbage = true;
+    s.reapGarbagePlacements(io, t.screens.active);
 
     const new_pin = try trackPin(&t, .{ .x = 1, .y = 1 });
     try s.addPlacement(io, alloc, t.screens.active, 1, 0, .{
@@ -2226,6 +2505,74 @@ test "storage: adding placement reclaims garbage placements" {
             .placement_id = .{ .tag = .internal, .id = 1 },
         }).?.location.pin,
     );
+}
+
+test "storage: reaping a pruned placement frees its anonymous image" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    // Image 1 was sent with an ID, image 2 without one.
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 1 });
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 2,
+        .metadata = .{ .implicit_id = true },
+    });
+    for ([_]u32{ 1, 2 }) |id| {
+        const pin = try trackPin(&t, .{ .x = 0, .y = 0 });
+        try s.addPlacement(io, alloc, t.screens.active, id, 0, .{
+            .location = .{ .pin = pin },
+        });
+        pin.garbage = true;
+    }
+
+    s.reapGarbagePlacements(io, t.screens.active);
+    try testing.expectEqual(@as(usize, 0), s.placements.count());
+    try testing.expect(s.imageById(1) != null);
+    try testing.expect(s.imageById(2) == null);
+}
+
+test "storage: reaping a pruned parent frees anonymous child images" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    // Image 1 is the parent. Image 2 was sent without an ID and image 3
+    // with one. Their only placements are children of image 1's.
+    for ([_]u32{ 1, 3 }) |id| try s.addImage(io, alloc, t.screens.active, .{ .id = id });
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 2,
+        .metadata = .{ .implicit_id = true },
+    });
+    const pin = try trackPin(&t, .{ .x = 0, .y = 0 });
+    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = pin },
+    });
+    for ([_]u32{ 2, 3 }) |id| {
+        try s.addPlacement(io, alloc, t.screens.active, id, 1, .{
+            .location = .{ .relative = .{ .parent = .{
+                .image_id = 1,
+                .placement_id = .{ .tag = .external, .id = 1 },
+            } } },
+        });
+    }
+    pin.garbage = true;
+
+    s.reapGarbagePlacements(io, t.screens.active);
+    try testing.expectEqual(@as(usize, 0), s.placements.count());
+    try testing.expect(s.imageById(1) != null);
+    try testing.expect(s.imageById(2) == null);
+    try testing.expect(s.imageById(3) != null);
 }
 
 test "storage: placement count limit permits replacement" {
@@ -2266,9 +2613,9 @@ test "storage: delete all visible placements and matching images" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .all = true });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.images.count());
     try testing.expect(s.images.contains(3));
     try testing.expectEqual(@as(usize, 0), s.placements.count());
@@ -2292,9 +2639,9 @@ test "storage: delete all placements and images preserves limit" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .all = true });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.images.count());
     try testing.expect(s.images.contains(3));
     try testing.expectEqual(@as(usize, 0), s.placements.count());
@@ -2403,9 +2750,9 @@ test "storage: delete all placements" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .all = false });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 0), s.placements.count());
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(tracked, t.screens.active.pages.countTrackedPins());
@@ -2427,9 +2774,9 @@ test "storage: delete all placements by image id" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .id = .{ .image_id = 2 } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.placements.count());
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(tracked + 1, t.screens.active.pages.countTrackedPins());
@@ -2451,9 +2798,9 @@ test "storage: delete all placements by image id and unused images" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .id = .{ .delete = true, .image_id = 2 } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.placements.count());
     try testing.expectEqual(@as(usize, 2), s.images.count());
     try testing.expectEqual(tracked + 1, t.screens.active.pages.countTrackedPins());
@@ -2476,13 +2823,13 @@ test "storage: delete placement by specific id" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 2, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .id = .{
         .delete = true,
         .image_id = 1,
         .placement_id = 2,
     } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 2), s.placements.count());
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(tracked + 2, t.screens.active.pages.countTrackedPins());
@@ -2499,7 +2846,7 @@ test "storage: uppercase id delete preserves image when placement does not match
     defer s.deinit(alloc, t.screens.active);
     try s.addImage(io, alloc, t.screens.active, .{ .id = 1 });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     const generation = s.generation;
     s.delete(io, alloc, &t, .{ .id = .{
         .delete = true,
@@ -2508,7 +2855,7 @@ test "storage: uppercase id delete preserves image when placement does not match
     } });
 
     try testing.expect(s.imageById(1) != null);
-    try testing.expect(!s.dirty);
+    try testing.expectEqual(dirty, s.dirty);
     try testing.expectEqual(generation, s.generation);
 }
 
@@ -2527,7 +2874,7 @@ test "storage: uppercase id delete frees image after placement matches" {
         .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) },
     });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .id = .{
         .delete = true,
         .image_id = 1,
@@ -2536,7 +2883,7 @@ test "storage: uppercase id delete frees image after placement matches" {
 
     try testing.expectEqual(@as(usize, 0), s.placements.count());
     try testing.expectEqual(@as(usize, 0), s.images.count());
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(tracked, t.screens.active.pages.countTrackedPins());
 }
 
@@ -2551,14 +2898,14 @@ test "storage: uppercase id delete without placement frees unplaced image" {
     defer s.deinit(alloc, t.screens.active);
     try s.addImage(io, alloc, t.screens.active, .{ .id = 1 });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .id = .{
         .delete = true,
         .image_id = 1,
     } });
 
     try testing.expectEqual(@as(usize, 0), s.images.count());
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
 }
 
 test "storage: delete intersecting cursor" {
@@ -2580,9 +2927,9 @@ test "storage: delete intersecting cursor" {
 
     t.screens.active.cursorAbsolute(12, 12);
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .intersect_cursor = false });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.placements.count());
     try testing.expectEqual(@as(usize, 2), s.images.count());
     try testing.expectEqual(tracked + 1, t.screens.active.pages.countTrackedPins());
@@ -2668,9 +3015,9 @@ test "storage: delete intersecting cursor plus unused" {
 
     t.screens.active.cursorAbsolute(12, 12);
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .intersect_cursor = true });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.placements.count());
     try testing.expectEqual(@as(usize, 2), s.images.count());
     try testing.expectEqual(tracked + 1, t.screens.active.pages.countTrackedPins());
@@ -2701,9 +3048,9 @@ test "storage: delete intersecting cursor hits multiple" {
 
     t.screens.active.cursorAbsolute(26, 26);
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .intersect_cursor = true });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 0), s.placements.count());
     try testing.expectEqual(@as(usize, 1), s.images.count());
     try testing.expectEqual(tracked, t.screens.active.pages.countTrackedPins());
@@ -2726,12 +3073,12 @@ test "storage: delete by column" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 0 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 1, 2, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 25, .y = 25 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .column = .{
         .delete = false,
         .x = 60,
     } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.placements.count());
     try testing.expectEqual(@as(usize, 2), s.images.count());
     try testing.expectEqual(tracked + 1, t.screens.active.pages.countTrackedPins());
@@ -2794,12 +3141,12 @@ test "storage: delete by row" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 0 }) } });
     try s.addPlacement(io, alloc, t.screens.active, 1, 2, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 25, .y = 25 }) } });
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .row = .{
         .delete = false,
         .y = 60,
     } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.placements.count());
     try testing.expectEqual(@as(usize, 2), s.images.count());
     try testing.expectEqual(tracked + 1, t.screens.active.pages.countTrackedPins());
@@ -2863,9 +3210,9 @@ test "storage: delete images by range 1" {
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(@as(usize, 2), s.placements.count());
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .range = .{ .delete = false, .first = 1, .last = 2 } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(@as(usize, 0), s.placements.count());
     try testing.expectEqual(tracked, t.screens.active.pages.countTrackedPins());
@@ -2889,9 +3236,9 @@ test "storage: delete images by range 2" {
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(@as(usize, 2), s.placements.count());
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .range = .{ .delete = true, .first = 1, .last = 2 } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 1), s.images.count());
     try testing.expectEqual(@as(usize, 0), s.placements.count());
     try testing.expectEqual(tracked, t.screens.active.pages.countTrackedPins());
@@ -2916,9 +3263,9 @@ test "storage: delete images by range 3" {
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(@as(usize, 3), s.placements.count());
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .range = .{ .delete = false, .first = 2, .last = 2 } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(@as(usize, 2), s.placements.count());
     try testing.expect(s.placements.get(.{
@@ -2951,9 +3298,9 @@ test "storage: delete images by range 4" {
     try testing.expectEqual(@as(usize, 3), s.images.count());
     try testing.expectEqual(@as(usize, 3), s.placements.count());
 
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .range = .{ .delete = true, .first = 2, .last = 2 } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expectEqual(@as(usize, 2), s.images.count());
     try testing.expectEqual(@as(usize, 2), s.placements.count());
     try testing.expect(s.placements.get(.{
@@ -3070,6 +3417,101 @@ test "storage: erase display preserves scrollback and reclaims unplaced images" 
     try testing.expect(s.images.contains(1));
     try testing.expect(!s.images.contains(2));
     try testing.expect(!s.images.contains(3));
+}
+
+test "storage: erase scrollback removes placements in history" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{
+        .rows = 2,
+        .cols = 2,
+        .max_scrollback_bytes = 4096,
+    });
+    defer t.deinit(alloc);
+    t.width_px = 2;
+    t.height_px = 2;
+
+    const s = &t.screens.active.kitty_images;
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .width = 1, .height = 1 });
+    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .y = 0 }) },
+    });
+
+    // Images 3 and 4 were sent without an ID. Image 3 has its own
+    // placement in history and image 4 is a child of image 1's.
+    for ([_]u32{ 3, 4 }) |id| try s.addImage(io, alloc, t.screens.active, .{
+        .id = id,
+        .width = 1,
+        .height = 1,
+        .metadata = .{ .implicit_id = true },
+    });
+    try s.addPlacement(io, alloc, t.screens.active, 3, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 0 }) },
+    });
+    try s.addPlacement(io, alloc, t.screens.active, 4, 1, .{
+        .location = .{ .relative = .{ .parent = .{
+            .image_id = 1,
+            .placement_id = .{ .tag = .external, .id = 1 },
+        } } },
+    });
+    try t.scrollUp(1);
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 2, .width = 1, .height = 1 });
+    try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .y = 0 }) },
+    });
+
+    // Erasing history must not move the history placement onto the
+    // top of the active area, where it would be visible again.
+    t.eraseDisplay(.scrollback, false);
+    try testing.expectEqual(@as(usize, 1), s.placements.count());
+    try testing.expect(s.placements.contains(.{
+        .image_id = 2,
+        .placement_id = .{ .tag = .external, .id = 1 },
+    }));
+
+    // Unplaced images are freed whether or not they have an ID, like ED2.
+    try testing.expectEqual(@as(usize, 1), s.images.count());
+    try testing.expect(s.imageById(2) != null);
+}
+
+test "storage: partial history erase keeps later history placements" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{
+        .rows = 2,
+        .cols = 2,
+        .max_scrollback_bytes = 4096,
+    });
+    defer t.deinit(alloc);
+    t.width_px = 2;
+    t.height_px = 2;
+
+    const s = &t.screens.active.kitty_images;
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .width = 1, .height = 1 });
+    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .y = 0 }) },
+    });
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 2, .width = 1, .height = 1 });
+    try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .y = 1 }) },
+    });
+    try t.scrollUp(2);
+
+    t.screens.active.eraseHistory(.{ .history = .{ .y = 0 } });
+    try testing.expectEqual(@as(usize, 1), s.placements.count());
+    const key: ImageStorage.PlacementKey = .{
+        .image_id = 2,
+        .placement_id = .{ .tag = .external, .id = 1 },
+    };
+    try testing.expectEqual(
+        point.Point{ .history = .{ .x = 0, .y = 0 } },
+        t.screens.active.pages.pointFromPin(
+            .history,
+            s.placements.get(key).?.location.pin.*,
+        ).?,
+    );
 }
 
 test "storage: cell offsets stay within explicit destination rectangle" {
@@ -3406,17 +3848,17 @@ test "storage: generation bumps when setLimit evicts or disables" {
     const gen_add = s.generation;
 
     // Lowering the limit evicts the image and must mark a mutation.
-    s.dirty = false;
+    const dirty_add = s.dirty;
     s.setLimit(io, alloc, t.screens.active, 1);
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty_add);
     try testing.expect(s.generation > gen_add);
     try testing.expectEqual(@as(usize, 0), s.images.count());
     const gen_evict = s.generation;
 
     // Disabling (limit=0) resets the storage and must mark a mutation.
-    s.dirty = false;
+    const dirty_evict = s.dirty;
     s.setLimit(io, alloc, t.screens.active, 0);
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty_evict);
     try testing.expect(s.generation > gen_evict);
 }
 
@@ -3439,6 +3881,11 @@ test "storage: imageByNumber returns most recently transmitted" {
     // Retransmit the first: it becomes the newest.
     try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .number = 7 });
     try testing.expectEqual(@as(u32, 1), s.imageByNumber(7).?.id);
+
+    // Showing another frame of the second doesn't make it the newest.
+    s.markImageContentChanged(io, s.images.getPtr(2).?);
+    try testing.expectEqual(@as(u32, 1), s.imageByNumber(7).?.id);
+    try testing.expectEqual(@as(u32, 1), s.imagePtrByIdOrNumber(0, 7).?.id);
 }
 
 test "storage: nextGeneration is unique and monotonic" {
@@ -3462,21 +3909,21 @@ test "storage: no-op delete does not mark a mutation" {
     // A delete-all on an empty storage (this runs on every screen
     // clear) must not dirty the state or bump the generation.
     s.delete(io, alloc, &t, .{ .all = true });
-    try testing.expect(!s.dirty);
+    try testing.expectEqual(@as(u64, 0), s.dirty);
     try testing.expectEqual(@as(u64, 0), s.generation);
 
     // Same for a delete that matches nothing.
     try s.addImage(io, alloc, t.screens.active, .{ .id = 1 });
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{ .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) } });
     const gen = s.generation;
-    s.dirty = false;
+    const dirty = s.dirty;
     s.delete(io, alloc, &t, .{ .id = .{ .image_id = 42 } });
-    try testing.expect(!s.dirty);
+    try testing.expectEqual(dirty, s.dirty);
     try testing.expectEqual(gen, s.generation);
 
     // But a delete that removes something does mark a mutation.
     s.delete(io, alloc, &t, .{ .id = .{ .image_id = 1 } });
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expect(s.generation > gen);
 }
 
@@ -3492,17 +3939,17 @@ test "storage: evicts images in priority order" {
 
     try s.addImage(io, alloc, t.screens.active, .{
         .id = 1,
-        .data = .{ .complete = try alloc.dupe(u8, "*" ** 64) },
+        .data = .{ .complete = stars() },
         .metadata = .{ .transient = false },
     });
     try s.addImage(io, alloc, t.screens.active, .{
         .id = 2,
-        .data = .{ .complete = try alloc.dupe(u8, "*" ** 64) },
+        .data = .{ .complete = stars() },
         .metadata = .{ .transient = true },
     });
     try s.addImage(io, alloc, t.screens.active, .{
         .id = 3,
-        .data = .{ .complete = try alloc.dupe(u8, "*" ** 64) },
+        .data = .{ .complete = stars() },
         .metadata = .{ .transient = true },
     });
     try s.addPlacement(
@@ -3515,8 +3962,9 @@ test "storage: evicts images in priority order" {
     );
 
     const gen = s.generation;
+    const dirty = s.dirty;
     const result = s.evictImage(io, alloc, t.screens.active, 96);
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expect(s.generation > gen);
     try testing.expectEqual(true, result);
     try testing.expectEqual(1, s.images.count());
@@ -3538,25 +3986,28 @@ test "storage: eviction releases placement pins" {
     const tracked = t.screens.active.pages.countTrackedPins();
     try s.addImage(io, alloc, t.screens.active, .{
         .id = 1,
-        .data = .{ .complete = try alloc.dupe(u8, "*" ** 64) },
+        .data = .{ .complete = stars() },
     });
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
         .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 0 }) },
     });
     try s.addImage(io, alloc, t.screens.active, .{
         .id = 2,
-        .data = .{ .complete = try alloc.dupe(u8, "*" ** 64) },
+        .data = .{ .complete = stars() },
     });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{
         .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) },
     });
     try testing.expectEqual(tracked + 2, t.screens.active.pages.countTrackedPins());
 
+    // Showing another frame of the first doesn't make it newer.
+    s.markImageContentChanged(io, s.images.getPtr(1).?);
+
     // Adding a third image evicts the oldest equally-ranked image and its
     // placement. The newer image's placement and tracked pin remain intact.
     try s.addImage(io, alloc, t.screens.active, .{
         .id = 3,
-        .data = .{ .complete = try alloc.dupe(u8, "*" ** 64) },
+        .data = .{ .complete = stars() },
     });
     try testing.expect(!s.images.contains(1));
     try testing.expect(s.images.contains(2));
@@ -3602,16 +4053,19 @@ test "storage: pending image completes once and preserves age" {
     defer alloc.free(wrong);
 
     const storage_generation = s.generation;
-    s.dirty = false;
-    const pixels = try alloc.dupe(u8, "*" ** 16);
+    const image_generation = s.imageById(1).?.generation;
+    const dirty = s.dirty;
+    const pixels = try alloc.alloc(u8, 16);
+    @memset(pixels, '*');
     try testing.expect(pending.complete(&s, io, pixels));
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
     try testing.expect(s.generation > storage_generation);
-    try testing.expectEqual(pending.generation, s.imageById(1).?.generation);
+    try testing.expectEqual(image_generation, s.imageById(1).?.generation);
     try testing.expectEqual(@as(usize, 16), s.total_bytes);
     try testing.expectEqualSlices(u8, pixels, s.imageById(1).?.data.bytes().?);
 
-    const duplicate = try alloc.dupe(u8, "!" ** 16);
+    const duplicate = try alloc.alloc(u8, 16);
+    @memset(duplicate, '!');
     const duplicate_completed = pending.complete(&s, io, duplicate);
     try testing.expect(!duplicate_completed);
     defer alloc.free(duplicate);
@@ -3730,6 +4184,102 @@ test "storage: replacement reuses pending reservation and removes placements" {
     try testing.expectEqual(@as(usize, 0), s.placements.count());
 }
 
+test "storage: pending completion survives a change of displayed frame" {
+    const testing = std.testing;
+    const io = testing.io;
+    const alloc = testing.allocator;
+    var t = try terminal.Terminal.init(io, alloc, .{ .rows = 3, .cols = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    const pending = try s.addPendingImage(io, alloc, t.screens.active, .{
+        .id = 1,
+        .width = 1,
+        .height = 1,
+        .format = .rgba,
+        .data = .{ .pending = 4 },
+    });
+
+    // Showing another frame stamps a new image generation, but the image
+    // is still the same transmission.
+    const img = s.images.getPtr(1).?;
+    s.markImageContentChanged(io, img);
+    try testing.expect(img.generation != pending.transmission);
+    try testing.expectEqual(pending.transmission, img.transmission);
+
+    const pixels = try alloc.dupe(u8, "rgba");
+    try testing.expect(pending.complete(&s, io, pixels));
+}
+
+test "storage: pending animation frames" {
+    const testing = std.testing;
+    const io = testing.io;
+    const alloc = testing.allocator;
+    var t = try terminal.Terminal.init(io, alloc, .{ .rows = 3, .cols = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    const pending = try s.addPendingImage(io, alloc, t.screens.active, .{
+        .id = 1,
+        .width = 1,
+        .height = 1,
+        .format = .rgba,
+        .data = .{ .pending = 4 },
+    });
+    const anim = try alloc.create(animation.Animation);
+    anim.* = .{ .state = .running, .current_index = 2 };
+    for (0..2) |_| try anim.frames.append(alloc, .{
+        .data = &.{},
+        .gap_ms = 10,
+        .pending_len = 4,
+    });
+    try s.reserveAnimationBytes(io, alloc, t.screens.active, 1, anim.frameBytes());
+    s.images.getPtr(1).?.animation = anim;
+    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 0 }) },
+    });
+    try testing.expectEqual(@as(usize, 12), s.total_bytes);
+    try testing.expectEqual(@as(usize, 12), s.imageById(1).?.storageSize());
+
+    // Nothing is displayable or playable until every frame arrives.
+    try testing.expect(pending.complete(&s, io, try alloc.dupe(u8, "base")));
+    var img = s.imageById(1).?;
+    try testing.expect(img.renderData().isPending());
+    try testing.expect(img.frameData(3) == null);
+    try testing.expect(s.animationTick(io, 0) == null);
+
+    // A frame with the wrong length, a missing frame, and frame 1 (the
+    // image itself, completed with `complete`) are all refused.
+    const wrong = try alloc.dupe(u8, "short");
+    defer alloc.free(wrong);
+    try testing.expect(!pending.completeFrame(&s, io, 2, wrong));
+    const missing = try alloc.dupe(u8, "none");
+    defer alloc.free(missing);
+    try testing.expect(!pending.completeFrame(&s, io, 4, missing));
+    try testing.expect(!pending.completeFrame(&s, io, 1, missing));
+
+    // Completing the current frame (frame 3) changes the displayed
+    // content.
+    const generation = img.generation;
+    try testing.expect(pending.completeFrame(&s, io, 3, try alloc.dupe(u8, "two!")));
+    img = s.imageById(1).?;
+    try testing.expect(img.generation != generation);
+    try testing.expectEqualStrings("two!", img.renderData().bytes().?);
+    try testing.expect(s.animationTick(io, 0) == null);
+
+    // Deleting the pending frame releases its reservation.
+    s.delete(io, alloc, &t, .{ .animation_frames = .{
+        .image_id = 1,
+        .frame = 2,
+    } });
+    try testing.expectEqual(@as(usize, 8), s.total_bytes);
+    try testing.expect(s.animationTick(io, 0) != null);
+}
+
 test "storage: pending images share exact eviction ordering" {
     const testing = std.testing;
     const io = testing.io;
@@ -3752,7 +4302,7 @@ test "storage: pending images share exact eviction ordering" {
     });
     try s.addImage(io, alloc, t.screens.active, .{
         .id = 3,
-        .data = .{ .complete = try alloc.dupe(u8, "*" ** 64) },
+        .data = .{ .complete = stars() },
         .metadata = .{ .transient = true },
     });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{
@@ -4144,6 +4694,156 @@ test "storage: scroll without margins moves placement into scrollback" {
     try testing.expectEqual(point.Coordinate{ .x = 0, .y = 0 }, pt.coord());
 }
 
+test "storage: scroll that prunes history frees anonymous images" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // Scroll by index and by SU, and never run another graphics command.
+    for ([_]bool{ true, false }) |index| {
+        var t = try terminal.Terminal.init(io, alloc, .{
+            .cols = 10,
+            .rows = 5,
+            .max_scrollback_lines = 1,
+        });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 50;
+
+        const s = &t.screens.active.kitty_images;
+        try s.addImage(io, alloc, t.screens.active, .{
+            .id = 1,
+            .metadata = .{ .implicit_id = true },
+        });
+        try s.addPlacement(io, alloc, t.screens.active, 1, 0, .{
+            .location = .{ .pin = try trackPin(&t, .{}) },
+        });
+
+        const page_rows = t.screens.active.pages.pages.first.?.capacity().rows;
+        t.setCursorPos(5, 1);
+        for (0..@as(usize, page_rows) * 2) |_| {
+            if (index) try t.index() else try t.scrollUp(1);
+        }
+        try testing.expectEqual(@as(usize, 0), s.placements.count());
+        try testing.expectEqual(@as(usize, 0), s.images.count());
+    }
+}
+
+test "storage: scroll without scrollback clips and deletes at the top" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The alt screen scrolls in place for index and by window for SU.
+    for ([_]bool{ true, false }) |index| {
+        var t = try terminal.Terminal.init(io, alloc, .{
+            .cols = 10,
+            .rows = 5,
+            .max_scrollback_bytes = 0,
+        });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 50;
+
+        // Image 1 is 2 rows and image 2 is 8 rows, more than the screen.
+        const s = &t.screens.active.kitty_images;
+        for ([_]u32{ 1, 2 }, [_]u32{ 20, 80 }) |id, height| {
+            try s.addImage(io, alloc, t.screens.active, .{
+                .id = id,
+                .width = 10,
+                .height = height,
+                .metadata = .{ .implicit_id = id == 2 },
+            });
+            try s.addPlacement(io, alloc, t.screens.active, id, 1, .{
+                .location = .{ .pin = try trackPin(&t, .{ .x = 3, .y = 1 }) },
+            });
+        }
+        t.setCursorPos(5, 1);
+
+        // Each row is the expected y and source y of both images, where
+        // null means that the placement is gone.
+        for ([_][2]?[2]u32{
+            .{ .{ 0, 0 }, .{ 0, 0 } },
+            .{ .{ 0, 10 }, .{ 0, 10 } },
+            .{ null, .{ 0, 20 } },
+            .{ null, .{ 0, 30 } },
+        }) |row| {
+            if (index) try t.index() else try t.scrollUp(1);
+            for ([_]u32{ 1, 2 }, row) |id, expected| {
+                const p_ = s.placements.get(.{
+                    .image_id = id,
+                    .placement_id = .{ .tag = .external, .id = 1 },
+                });
+                const e = expected orelse {
+                    try testing.expect(p_ == null);
+                    continue;
+                };
+                const pt = t.screens.active.pages.pointFromPin(
+                    .active,
+                    p_.?.location.pin.*,
+                ).?;
+                try testing.expectEqual(point.Coordinate{ .x = 3, .y = e[0] }, pt.coord());
+                try testing.expectEqual(e[1], p_.?.source_y);
+            }
+        }
+
+        // Image 1 has an ID so it stays, image 2 goes with its placement.
+        for (0..5) |_| if (index) try t.index() else try t.scrollUp(1);
+        try testing.expectEqual(@as(usize, 0), s.placements.count());
+        try testing.expectEqual(@as(usize, 1), s.images.count());
+        try testing.expect(s.imageById(1) != null);
+    }
+}
+
+test "storage: scroll margins clips a placement scaled by its columns" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // A 40x80 image shown in 2 columns is 20x40, so 4 rows and every
+    // displayed pixel is 2 source pixels.
+    for ([_]struct {
+        up: bool,
+        y_offset: u32 = 0,
+        source_y: u32,
+        source_height: u32,
+    }{
+        .{ .up = true, .source_y = 20, .source_height = 60 },
+        .{ .up = false, .source_y = 0, .source_height = 60 },
+        // The offset makes it 5 rows. It leaves with the first row.
+        .{ .up = true, .y_offset = 5, .source_y = 10, .source_height = 70 },
+        .{ .up = false, .y_offset = 5, .source_y = 0, .source_height = 70 },
+    }) |c| {
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 8 });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 80;
+
+        const s = &t.screens.active.kitty_images;
+        try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .width = 40, .height = 80 });
+        try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+            .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 1 }) },
+            .columns = 2,
+            .y_offset = c.y_offset,
+        });
+        const key: ImageStorage.PlacementKey = .{
+            .image_id = 1,
+            .placement_id = .{ .tag = .external, .id = 1 },
+        };
+        const rows = s.placements.get(key).?.gridSize(s.imageById(1).?, &t).rows;
+
+        // The region fits the image exactly.
+        t.setTopAndBottomMargin(2, rows + 1);
+        if (c.up) try t.scrollUp(1) else t.scrollDown(1);
+
+        const p = s.placements.get(key).?;
+        try testing.expectEqual(c.source_y, p.source_y);
+        try testing.expectEqual(c.source_height, p.source_height);
+        try testing.expectEqual(if (c.up) 0 else c.y_offset, p.y_offset);
+        try testing.expectEqual(rows - 1, p.gridSize(s.imageById(1).?, &t).rows);
+    }
+}
+
 test "storage: scroll margins large scroll deletes inside placement" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -4409,6 +5109,12 @@ test "storage: placeholderTarget lookup" {
     try testing.expect(s.placeholderTarget(1, 9) == null);
     try testing.expect(s.placeholderTarget(2, 0) == null);
 
+    // A non-virtual placement can't be targeted, even by its exact ID.
+    try s.addPlacement(io, alloc, t.screens.active, 1, 7, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 0 }) },
+    });
+    try testing.expect(s.placeholderTarget(1, 7) == null);
+
     // With multiple virtual placements, the zero-ID fallback picks
     // deterministically by PlacementId.preferredOver: lowest external.
     try s.addPlacement(io, alloc, t.screens.active, 1, 3, .{
@@ -4461,14 +5167,14 @@ test "storage: animation tick advances and schedules" {
         .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 0 }) },
     });
     const gen1 = img.generation;
-    s.dirty = false;
+    const dirty = s.dirty;
 
     // First tick: the gapless root frame is due immediately and is
     // skipped over to frame 2, which is due again in its 40ms gap.
     try testing.expectEqual(@as(?u64, 40), s.animationTick(io, 0));
     try testing.expectEqual(@as(u32, 1), anim.current_index);
     try testing.expect(img.generation > gen1);
-    try testing.expect(s.dirty);
+    try testing.expect(s.dirty != dirty);
 
     // Nothing due yet: no advance, and the delay counts down.
     const gen2 = img.generation;
@@ -4522,11 +5228,13 @@ test "storage: animation tick loading state parks on last frame" {
     try testing.expectEqual(@as(u32, 1), anim.current_index);
     try testing.expectEqual(@as(u32, 0), anim.current_loop);
 
-    // A new frame arriving un-parks playback.
+    // A new frame arriving resumes playback. The real frame command
+    // calls markMutated, so we do the same by hand.
     try anim.frames.append(alloc, .{
         .data = try alloc.dupe(u8, &.{ 0, 255, 0, 255 }),
         .gap_ms = 25,
     });
+    s.markMutated(io);
     try testing.expectEqual(@as(?u64, 25), s.animationTick(io, 150));
     try testing.expectEqual(@as(u32, 2), anim.current_index);
 }
@@ -4613,11 +5321,63 @@ test "storage: animation tick ignores ineligible animations" {
     // Stopped (the default) never advances.
     try testing.expect(s.animationTick(io, 0) == null);
 
-    // An all-gapless animation can never advance either.
+    // An all-gapless animation can never advance either. The real
+    // a=a command calls markMutated, so we do the same by hand.
     anim.state = .running;
     anim.frames.items[0].gap_ms = 0;
+    s.markMutated(io);
     try testing.expect(s.animationTick(io, 0) == null);
     try testing.expectEqual(@as(u32, 0), anim.current_index);
+}
+
+test "storage: animation tick skips the walk while idle" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 10 });
+    defer t.deinit(alloc);
+    t.width_px = 100;
+    t.height_px = 100;
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    // A placed 1x1 RGBA image with one extra frame, in the default
+    // stopped state.
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 1,
+        .width = 1,
+        .height = 1,
+        .format = .rgba,
+        .data = .{ .complete = try alloc.dupe(u8, &.{ 255, 0, 0, 255 }) },
+    });
+    const anim = try alloc.create(animation.Animation);
+    anim.* = .{};
+    s.images.getPtr(1).?.animation = anim;
+    try anim.frames.append(alloc, .{
+        .data = try alloc.dupe(u8, &.{ 0, 0, 255, 255 }),
+        .gap_ms = 40,
+    });
+    try s.addPlacement(io, alloc, t.screens.active, 1, 0, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 0 }) },
+    });
+
+    // Nothing can play, so the tick records the current generation.
+    try testing.expect(s.animationTick(io, 0) == null);
+    try testing.expectEqual(@as(?u64, s.generation), s.animation_idle_generation);
+
+    // Changing the state directly, without markMutated, leaves the
+    // generation alone. The next tick returns early and doesn't see
+    // the change, which proves it skipped the walk.
+    anim.state = .running;
+    try testing.expect(s.animationTick(io, 10) == null);
+    try testing.expectEqual(@as(u32, 0), anim.current_index);
+
+    // Once the change is recorded, the tick looks again and plays.
+    s.markMutated(io);
+    try testing.expectEqual(@as(?u64, 40), s.animationTick(io, 20));
+    try testing.expectEqual(@as(u32, 1), anim.current_index);
+    try testing.expect(s.animation_idle_generation == null);
 }
 
 test "storage: animation tick re-anchors a restarted clock" {

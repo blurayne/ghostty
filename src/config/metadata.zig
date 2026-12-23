@@ -65,13 +65,13 @@ fn classifyType(comptime T: type) FieldKind {
             // Packed structs where all fields are bool → packed_flags.
             if (info.layout == .@"packed") {
                 var all_bool = true;
-                for (info.fields) |f| {
-                    if (f.type != bool) {
+                for (info.field_types) |FT_field| {
+                    if (FT_field != bool) {
                         all_bool = false;
                         break;
                     }
                 }
-                if (all_bool and info.fields.len > 0) break :blk .packed_flags;
+                if (all_bool and info.field_types.len > 0) break :blk .packed_flags;
             }
 
             // Plain structs with formatEntry → complex (handled by formatter).
@@ -90,10 +90,10 @@ fn classifyType(comptime T: type) FieldKind {
 /// so they are inherently null-terminated.
 fn enumVariants(comptime T: type) []const EnumVariant {
     const info = @typeInfo(T).@"enum";
-    var variants: [info.fields.len]EnumVariant = undefined;
-    for (info.fields, 0..) |f, i| {
+    var variants: [info.field_names.len]EnumVariant = undefined;
+    for (info.field_names, 0..) |f, i| {
         // Zig field names are null-terminated literals at comptime.
-        variants[i] = .{ .name = @as([:0]const u8, f.name) };
+        variants[i] = .{ .name = @as([:0]const u8, f) };
     }
     const static = variants;
     return &static;
@@ -102,9 +102,9 @@ fn enumVariants(comptime T: type) []const EnumVariant {
 /// Collect flag names for a packed struct (only valid for .packed_flags kind).
 fn packedFlagVariants(comptime T: type) []const EnumVariant {
     const info = @typeInfo(T).@"struct";
-    var variants: [info.fields.len]EnumVariant = undefined;
-    for (info.fields, 0..) |f, i| {
-        variants[i] = .{ .name = @as([:0]const u8, f.name) };
+    var variants: [info.field_names.len]EnumVariant = undefined;
+    for (info.field_names, 0..) |f, i| {
+        variants[i] = .{ .name = @as([:0]const u8, f) };
     }
     const static = variants;
     return &static;
@@ -114,12 +114,12 @@ fn packedFlagVariants(comptime T: type) []const EnumVariant {
 pub const fields: []const FieldMeta = build: {
     @setEvalBranchQuota(100_000);
 
-    const struct_fields = @typeInfo(Config).@"struct".fields;
+    const struct_info = @typeInfo(Config).@"struct";
 
     // First pass: count public fields (those not starting with '_').
     var count: usize = 0;
-    for (struct_fields) |field| {
-        if (field.name[0] == '_') continue;
+    for (struct_info.field_names) |name| {
+        if (name[0] == '_') continue;
         count += 1;
     }
 
@@ -127,17 +127,17 @@ pub const fields: []const FieldMeta = build: {
     var result: [count]FieldMeta = undefined;
     var i: usize = 0;
 
-    for (struct_fields) |field| {
-        if (field.name[0] == '_') continue;
+    for (struct_info.field_names, struct_info.field_types) |name, field_type| {
+        if (name[0] == '_') continue;
 
         // Docs from help_strings (comptime-generated).
-        const docs: []const u8 = if (@hasDecl(help_strings.Config, field.name))
-            @field(help_strings.Config, field.name)
+        const docs: []const u8 = if (@hasDecl(help_strings.Config, name))
+            @field(help_strings.Config, name)
         else
             "";
 
         // Unwrap optional to find the concrete type.
-        const FT = field.type;
+        const FT = field_type;
         const is_optional = @typeInfo(FT) == .optional;
         const ConcreteT = if (is_optional) @typeInfo(FT).optional.child else FT;
 
@@ -155,7 +155,7 @@ pub const fields: []const FieldMeta = build: {
         result[i] = .{
             // Struct field names from @typeInfo are null-terminated string
             // literals at comptime; we cast to make the type explicit.
-            .name = @as([:0]const u8, field.name),
+            .name = @as([:0]const u8, name),
             .kind = kind,
             .docs = docs,
             .variants = variants,

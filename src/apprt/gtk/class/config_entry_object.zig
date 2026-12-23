@@ -143,7 +143,7 @@ pub const ConfigEntryObject = extern struct {
         priv.field_index = field_index;
 
         // Copy the initial value into the arena.
-        priv.current_value_z = priv.arena.allocator().dupeZ(u8, initial_value) catch null;
+        priv.current_value_z = priv.arena.allocator().dupeSentinel(u8, initial_value, 0) catch null;
 
         return self;
     }
@@ -199,7 +199,7 @@ pub const ConfigEntryObject = extern struct {
             if (trimmed.len > 0) break trimmed;
         } else return null;
 
-        priv.doc_summary_z = priv.arena.allocator().dupeZ(u8, first_line) catch return null;
+        priv.doc_summary_z = priv.arena.allocator().dupeSentinel(u8, first_line, 0) catch return null;
         return priv.doc_summary_z;
     }
 
@@ -213,7 +213,7 @@ pub const ConfigEntryObject = extern struct {
             priv.current_value_z = null;
             return;
         };
-        priv.current_value_z = priv.arena.allocator().dupeZ(u8, s) catch null;
+        priv.current_value_z = priv.arena.allocator().dupeSentinel(u8, s, 0) catch null;
     }
 
     fn propGetDirty(self: *Self) bool {
@@ -242,7 +242,7 @@ pub const ConfigEntryObject = extern struct {
         const field = metadata.fields[priv.field_index];
         if (field.docs.len == 0) return null;
 
-        priv.doc_full_z = priv.arena.allocator().dupeZ(u8, field.docs) catch return null;
+        priv.doc_full_z = priv.arena.allocator().dupeSentinel(u8, field.docs, 0) catch return null;
         return priv.doc_full_z;
     }
 
@@ -252,7 +252,7 @@ pub const ConfigEntryObject = extern struct {
 
     pub fn setCurrentValue(self: *Self, v: []const u8) void {
         const priv = self.private();
-        priv.current_value_z = priv.arena.allocator().dupeZ(u8, v) catch return;
+        priv.current_value_z = priv.arena.allocator().dupeSentinel(u8, v, 0) catch return;
         self.as(gobject.Object).notifyByPspec(properties.current_value.impl.param_spec);
     }
 

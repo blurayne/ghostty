@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const wuffs = @import("wuffs");
 const assert = @import("../../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -8,6 +9,7 @@ const posix = std.posix;
 const fastmem = @import("../../fastmem.zig");
 const animation = @import("graphics_animation.zig");
 const command = @import("graphics_command.zig");
+const kitty_windows = @import("windows.zig");
 const PageList = @import("../PageList.zig");
 const sys = @import("../sys.zig");
 const LimitedAllocator = @import("../../datastruct/main.zig").LimitedAllocator;
@@ -30,7 +32,7 @@ pub const LoadingImage = struct {
     image: Image,
 
     /// The data that is being built up.
-    data: std.ArrayListUnmanaged(u8) = .empty,
+    data: std.ArrayList(u8) = .empty,
 
     /// This is non-null when a transmit and display command is given
     /// so that we display the image after it is fully loaded.
@@ -53,6 +55,9 @@ pub const LoadingImage = struct {
     /// The temporary directory for file transmission (null means that
     /// temporary directory transmission is disabled).
     temporary_directory: ?[]const u8,
+
+    /// A copy of `ImageStorage.total_limit`, kept current by `setLimit`.
+    storage_limit: usize,
 
     pub const FrameContext = struct {
         /// The frame parameters from the initial a=f command. Chunked
@@ -111,6 +116,7 @@ pub const LoadingImage = struct {
         alloc: Allocator,
         cmd: *const command.Command,
         limits: Limits,
+        storage_limit: usize,
     ) !LoadingImage {
         // Build our initial image from the properties sent via the control.
         // These can be overwritten by the data loading process. For example,
@@ -142,10 +148,12 @@ pub const LoadingImage = struct {
                 .enabled => |d| d.directory,
                 .disabled => null,
             },
+            .storage_limit = storage_limit,
         };
 
         // Special case for the direct medium, we just add the chunk directly.
         if (t.medium == .direct) {
+            if (cmd.data.len > storage_limit) return error.OutOfMemory;
             try result.addData(alloc, cmd.data);
             return result;
         }
@@ -172,7 +180,7 @@ pub const LoadingImage = struct {
 
         // Otherwise, the payload data is guaranteed to be a path.
 
-        if (comptime builtin.os.tag != .windows) {
+        if (comptime builtin.target.os.tag != .windows) {
             if (std.mem.indexOfScalar(u8, cmd.data, 0) != null) {
                 // POSIX paths cannot contain internal nulls.
                 log.warn("invalid image path: BadPathName", .{});
@@ -201,7 +209,7 @@ pub const LoadingImage = struct {
     ) !void {
         // android does not support POSIX shared memory.
         // windows is currently unsupported, does it support shm?
-        if (comptime builtin.abi.isAndroid() or builtin.target.os.tag == .windows) {
+        if (comptime builtin.target.abi.isAndroid() or builtin.target.os.tag == .windows) {
             return error.UnsupportedMedium;
         }
 
@@ -210,10 +218,10 @@ pub const LoadingImage = struct {
             return error.UnsupportedMedium;
         }
 
-        // POSIX shared memory names must begin with a slash, contain at
-        // least one character after it, contain no other slashes, and fit
-        // within NAME_MAX. Some shm_open implementations accept names
-        // without the leading slash, but the Kitty protocol does not.
+        // The Kitty protocol requires terminals to pass shared memory names
+        // unmodified to shm_open, including names without a leading slash:
+        // sandboxed macOS apps can only use names of the form
+        // `<app group id>/<name>`. We only reject clearly malformed names.
         if (!validSharedMemoryName(path, posix.NAME_MAX)) {
             log.warn("invalid shared memory name", .{});
             return error.InvalidData;
@@ -221,8 +229,8 @@ pub const LoadingImage = struct {
 
         // Since we're only supporting posix then max_path_bytes should
         // be enough to stack allocate the path.
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const pathz = std.fmt.bufPrintZ(&buf, "{s}", .{path}) catch return error.InvalidData;
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const pathz = std.mem.printSentinel(&buf, "{s}", .{path}, 0) catch return error.InvalidData;
 
         const fd = std.c.shm_open(pathz, @as(c_int, @bitCast(std.c.O{ .ACCMODE = .RDONLY })), @as(u16, 0));
         switch (std.posix.errno(fd)) {
@@ -237,6 +245,11 @@ pub const LoadingImage = struct {
             .flags = .{ .nonblocking = false },
         };
 
+        // We unlink whatever name the client sent, as the Kitty protocol
+        // requires. So a client can remove any shared memory object that
+        // Ghostty can open, including another app group's on macOS if it
+        // can guess the name. This applies to any name, not just ones
+        // without a leading slash.
         defer file.close(io);
         defer _ = std.c.shm_unlink(pathz);
 
@@ -284,27 +297,12 @@ pub const LoadingImage = struct {
         t: command.Transmission,
         stat_size: usize,
     ) error{
+        OutOfMemory,
         InvalidData,
+        DimensionsRequired,
         DimensionsTooLarge,
     }!SharedMemoryRange {
-        const expected_size: ?usize = switch (self.image.format) {
-            // PNG dimensions come from the decoded data.
-            .png => null,
-
-            // Validate before multiplying because protocol dimensions are
-            // u32 values and may otherwise overflow in safe builds.
-            .gray, .gray_alpha, .rgb, .rgba => size: {
-                if (self.image.width > max_dimension or
-                    self.image.height > max_dimension)
-                {
-                    return error.DimensionsTooLarge;
-                }
-
-                const bpp: usize = command.Transmission.formatBpp(self.image.format);
-                break :size @as(usize, self.image.width) *
-                    @as(usize, self.image.height) * bpp;
-            },
-        };
+        const expected_size: ?usize = if (self.image.format == .png) null else try self.expectedLen();
 
         // Get our start offset and validate its within the range of
         // the statted data.
@@ -323,6 +321,7 @@ pub const LoadingImage = struct {
         if (data_size > max_size or data_size > available) {
             return error.InvalidData;
         }
+        if (data_size > self.storage_limit) return error.OutOfMemory;
 
         // data_size <= available guarantees this addition cannot overflow.
         return .{ .start = start, .end = start + data_size };
@@ -344,6 +343,25 @@ pub const LoadingImage = struct {
             .file, .temporary_file => {},
             else => @compileError("readFile only supports file and temporary_file"),
         }
+
+        // Some Windows paths are dangerous to even open, so the raw path
+        // is checked before the open. The canonical path of the opened
+        // file is checked again in validatedFilePath. See kitty_windows
+        // for what is refused and why.
+        if (comptime builtin.target.os.tag == .windows) {
+            kitty_windows.checkPath(path) catch |err| {
+                log.warn("invalid image path: {}", .{err});
+                return error.InvalidData;
+            };
+        }
+
+        // The canonical path buffer is sized for the longest path the
+        // platform allows, which is about 96 KiB on Windows, so it is
+        // heap allocated rather than placed on the stack of whichever
+        // host thread feeds the stream. It is allocated before the open
+        // so the deferred temporary file deletion below can still use it.
+        const abs_buf = try alloc.alloc(u8, std.Io.Dir.max_path_bytes);
+        defer alloc.free(abs_buf);
 
         // Open our file right away before we do validation. This avoids
         // TOCTOU issues.
@@ -370,11 +388,10 @@ pub const LoadingImage = struct {
         // Derive the path from the open handle so the file we validate is the
         // exact file we read. Resolving a path before opening it would allow a
         // cooperating process to swap a symlink or directory entry in between.
-        var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
         const abs_path = validatedFilePath(
             io,
             file,
-            &abs_buf,
+            abs_buf,
         ) catch |err| {
             log.warn("failed to validate image file path: {}", .{err});
             return error.InvalidData;
@@ -383,8 +400,9 @@ pub const LoadingImage = struct {
         // Temporary file logic
         if (medium == .temporary_file) {
             assert(self.temporary_directory != null);
-            if (!isPathInTempDir(
+            if (!try isPathInTempDir(
                 io,
+                alloc,
                 self.temporary_directory.?,
                 abs_path,
             )) return error.TemporaryFileNotInTempDir;
@@ -426,6 +444,7 @@ pub const LoadingImage = struct {
             const size = std.math.cast(usize, t.size) orelse
                 return error.InvalidData;
             if (size > max_size) return error.InvalidData;
+            if (size > self.storage_limit) return error.OutOfMemory;
 
             // Read exact size
             const data = reader.readAlloc(alloc, size) catch |err| {
@@ -435,23 +454,33 @@ pub const LoadingImage = struct {
                     else => error.InvalidData,
                 };
             };
-            managed = .{ .items = data, .capacity = data.len };
+            managed = .fromOwnedSlice(data);
         } else {
-            reader.appendRemaining(alloc, &managed, .limited(max_size)) catch {
-                log.warn("failed to read image file: {?}", .{buf_reader.err});
-                return error.InvalidData;
+            const limit = @min(max_size, self.storage_limit);
+            const data = reader.allocRemaining(alloc, .limited(limit)) catch |err| switch (err) {
+                error.OutOfMemory, error.StreamTooLong => return error.OutOfMemory,
+                error.ReadFailed => {
+                    log.warn("failed to read image file: {?}", .{buf_reader.err});
+                    return error.InvalidData;
+                },
             };
+            managed = .fromOwnedSlice(data);
         }
 
         // Set our data
         assert(self.data.items.len == 0);
-        self.data = .{ .items = managed.items, .capacity = managed.capacity };
+        self.data = managed;
     }
 
     /// Returns the canonical path of an open file after applying the file
     /// transmission blocklist.
     fn validatedFilePath(io: std.Io, file: std.Io.File, buf: []u8) ![]const u8 {
         const path = buf[0..try file.realPath(io, buf)];
+
+        if (comptime builtin.target.os.tag == .windows) {
+            try kitty_windows.checkCanonicalPath(path);
+            return path;
+        }
 
         // This is logic copied directly from Kitty, mostly. This is really
         // rough but it will catch obvious bad actors.
@@ -468,18 +497,29 @@ pub const LoadingImage = struct {
 
     /// Returns true if path appears to be in a temporary directory.
     /// Copies logic from Kitty.
-    fn isPathInTempDir(io: std.Io, dir: []const u8, path: []const u8) bool {
-        if (isPathInDir("/tmp", path)) return true;
-        if (isPathInDir("/dev/shm", path)) return true;
+    fn isPathInTempDir(
+        io: std.Io,
+        alloc: Allocator,
+        dir: []const u8,
+        path: []const u8,
+    ) Allocator.Error!bool {
+        for (builtin_temp_dirs) |builtin_dir| {
+            if (isPathInDir(builtin_dir, path)) return true;
+        }
         if (isPathInDir(dir, path)) return true;
 
         // The temporary dir is sometimes a symlink. On macOS for
-        // example /tmp is /private/var/...
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        // example /tmp is /private/var/... On Windows the directory a
+        // host passes (typically GetTempPath output) regularly differs
+        // from the canonical path in case or uses 8.3 short names, and
+        // resolving it covers both. The buffer is heap allocated for
+        // the reason given in readFile.
+        const buf = try alloc.alloc(u8, std.Io.Dir.max_path_bytes);
+        defer alloc.free(buf);
         const real_dir = buf[0 .. std.Io.Dir.cwd().realPathFile(
             io,
             dir,
-            &buf,
+            buf,
         ) catch return false];
         if (isPathInDir(real_dir, path)) return true;
 
@@ -527,13 +567,9 @@ pub const LoadingImage = struct {
         // Decode the png if we have to
         if (img.format == .png) try self.decodePng(alloc);
 
-        // Validate our dimensions.
-        if (img.width == 0 or img.height == 0) return error.DimensionsRequired;
-        if (img.width > max_dimension or img.height > max_dimension) return error.DimensionsTooLarge;
-
         // Data length must be what we expect.
         const bpp = command.Transmission.formatBpp(img.format);
-        const expected_len = img.width * img.height * bpp;
+        const expected_len = try self.expectedLen();
         const actual_len = self.data.items.len;
         if (self.frame != null) {
             // Kitty allows animation frames to exceed their expected length
@@ -563,13 +599,24 @@ pub const LoadingImage = struct {
         return result;
     }
 
+    fn expectedLen(self: *const LoadingImage) !usize {
+        const img = &self.image;
+        if (img.width == 0 or img.height == 0) return error.DimensionsRequired;
+        if (img.width > max_dimension or img.height > max_dimension) return error.DimensionsTooLarge;
+
+        const bpp = command.Transmission.formatBpp(img.format);
+        const len = @as(usize, img.width) * img.height * bpp;
+        if (len > self.storage_limit) return error.OutOfMemory;
+        return len;
+    }
+
     /// Debug function to write the data to a file. This is useful for
     /// capturing some test data for unit tests.
     pub fn debugDump(io: std.Io, self: LoadingImage) !void {
-        if (comptime builtin.mode != .Debug) @compileError("debugDump in non-debug");
+        if (comptime builtin.mode != .debug) @compileError("debugDump in non-debug");
 
         var buf: [1024]u8 = undefined;
-        const filename = try std.fmt.bufPrint(
+        const filename = try std.mem.print(
             &buf,
             "image-{s}-{s}-{d}x{d}-{}.data",
             .{
@@ -597,22 +644,19 @@ pub const LoadingImage = struct {
     }
 
     fn decompressZlib(self: *LoadingImage, alloc: Allocator) !void {
-        // Open our zlib stream
-        var buf: [std.compress.flate.max_window_len]u8 = undefined;
-        var reader: std.Io.Reader = .fixed(self.data.items);
-        var stream: std.compress.flate.Decompress = .init(&reader, .zlib, &buf);
-
-        // Write it to an array list
-        var list: std.ArrayList(u8) = .empty;
-        errdefer list.deinit(alloc);
-        stream.reader.appendRemaining(alloc, &list, .limited(max_size)) catch {
-            log.warn("failed to read decompressed data: {?}", .{stream.err});
-            return error.DecompressionFailed;
+        const size_hint: ?usize = if (self.image.format == .png) null else try self.expectedLen();
+        const decompressed = wuffs.zlib.decode(
+            alloc,
+            self.data.items,
+            @min(max_size, self.storage_limit),
+            size_hint,
+        ) catch |err| switch (err) {
+            error.OutOfMemory, error.Overflow => return error.OutOfMemory,
+            error.WuffsError => return error.DecompressionFailed,
         };
 
-        // Empty our current data list, take ownership over managed array list
         self.data.deinit(alloc);
-        self.data = .{ .items = list.items, .capacity = list.capacity };
+        self.data = .fromOwnedSlice(decompressed);
 
         // Make sure we note that our image is no longer compressed
         self.image.compression = .none;
@@ -624,6 +668,11 @@ pub const LoadingImage = struct {
 
         const decode_png_fn = sys.decode_png orelse
             return error.UnsupportedFormat;
+
+        // The allocator below can't enforce the storage limit because the
+        // decoder's working memory may be larger than the decoded image.
+        const decoded_len = pngDecodedLen(self.data.items) orelse return error.InvalidData;
+        if (decoded_len > self.storage_limit) return error.OutOfMemory;
 
         var limited: LimitedAllocator = .init(alloc, max_size);
         const decode_alloc = limited.allocator();
@@ -654,6 +703,18 @@ pub const LoadingImage = struct {
         self.image.width = result.width;
         self.image.height = result.height;
         self.image.format = .rgba;
+    }
+
+    /// The length in bytes of a PNG once decoded to RGBA, or null if the data
+    /// doesn't start with a PNG header.
+    ///
+    /// https://www.w3.org/TR/png-3/#11IHDR
+    fn pngDecodedLen(data: []const u8) ?u64 {
+        if (data.len < 24) return null;
+        if (!std.mem.startsWith(u8, data, "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")) return null;
+        const width: u64 = std.mem.readInt(u32, data[16..20], .big);
+        const height: u64 = std.mem.readInt(u32, data[20..24], .big);
+        return width * height *| 4;
     }
 };
 
@@ -700,6 +761,27 @@ pub const Image = struct {
     /// should be displayed changes (advance, edit, or delete of the
     /// current frame), since consumers key texture caches off it.
     generation: u64 = 0,
+
+    /// Identifies the transmission that created this image. It is set to
+    /// the same stamp as `generation` when the image is added to (or
+    /// replaced in) an ImageStorage, and then never changes. Zero means
+    /// "never stored".
+    ///
+    /// Use `generation` to detect that the displayed pixels changed. Use
+    /// `transmission` to detect that the image itself was replaced. The
+    /// two differ for animations: showing another frame updates
+    /// `generation` but leaves `transmission` alone.
+    ///
+    /// ```zig
+    /// const before = storage.imageById(1).?;
+    ///
+    /// // ... the client shows another animation frame ...
+    ///
+    /// const after = storage.imageById(1).?;
+    /// after.generation != before.generation; // true: new pixels shown
+    /// after.transmission == before.transmission; // true: same image
+    /// ```
+    transmission: u64 = 0,
 
     /// Animation state, non-null once any animation command (a=f,
     /// a=a) has attached animation state to this image. Owned by the
@@ -771,12 +853,24 @@ pub const Image = struct {
     }
 
     /// The pixel data that should be displayed for this image. For an
-    /// animated image this is the current animation frame; otherwise
-    /// (and for the root frame) it is the image's own data.
+    /// animated image this is the current animation frame. Otherwise,
+    /// and for the root frame, it is the image's own data.
+    ///
+    /// The result is pending when the displayed pixels have not arrived
+    /// yet. That can be true even when `data` is complete, because the
+    /// current animation frame may still be pending. Code that draws an
+    /// image should check this result rather than `data`:
+    ///
+    /// ```zig
+    /// const pixels = image.renderData().bytes() orelse return; // not ready
+    /// upload(pixels);
+    /// ```
     pub fn renderData(self: *const Image) Data {
         if (self.animation) |anim| {
             if (anim.current_index > 0) {
-                return .{ .complete = anim.frames.items[anim.current_index - 1].data };
+                const frame = anim.frames.items[anim.current_index - 1];
+                if (frame.isPending()) return .{ .pending = frame.pending_len };
+                return .{ .complete = frame.data };
             }
         }
 
@@ -784,9 +878,9 @@ pub const Image = struct {
     }
 
     /// The pixel data of the given 1-based animation frame number, or
-    /// null if the frame doesn't exist. Frame 1 (the root frame)
-    /// always exists as long as the image data is complete, even for
-    /// images without animation state.
+    /// null if the frame doesn't exist or its pixels have not arrived
+    /// yet. Frame 1 (the root frame) always exists as long as the image
+    /// data is complete, even for images without animation state.
     ///
     /// The returned slice is owned by the image (or its animation)
     /// and remains valid until the image or frame is mutated.
@@ -800,7 +894,9 @@ pub const Image = struct {
                 // image base data, so the animation frames start at frame 2.
                 const idx = number - 2;
                 if (idx >= anim.frames.items.len) return null;
-                return anim.frames.items[idx].data;
+                const frame = anim.frames.items[idx];
+                if (frame.isPending()) return null;
+                return frame.data;
             },
         }
     }
@@ -840,15 +936,23 @@ pub const Rect = struct {
     }
 };
 
-/// Returns whether a name follows the POSIX shared memory name format.
+/// Returns whether a name can be passed to shm_open. Slashes are left
+/// for shm_open to judge since the valid forms are platform specific.
 fn validSharedMemoryName(name: []const u8, name_max: usize) bool {
-    if (name.len < 2 or name.len > name_max or name[0] != '/') return false;
-    for (name[1..]) |c| {
-        if (c == '/' or c == 0) return false;
-    }
-
-    return true;
+    if (name.len == 0 or name.len > name_max) return false;
+    if (std.mem.eql(u8, name, "/")) return false;
+    return std.mem.indexOfScalar(u8, name, 0) == null;
 }
+
+/// Directories a temporary file is always accepted from, whatever the
+/// configured temporary directory is. Kitty accepts the same ones, and
+/// clients such as `kitten icat` write to /dev/shm by default.
+///
+/// On macOS /tmp is a symlink to /private/tmp, and the path is canonical
+/// (see validatedFilePath), so files in /tmp only match the canonical
+/// directory.
+const builtin_temp_dirs = [_][]const u8{ "/tmp", "/dev/shm" } ++
+    if (builtin.target.os.tag.isDarwin()) [_][]const u8{"/private/tmp"} else [_][]const u8{};
 
 /// Returns true if `path` is `dir` or is contained within it, requiring a
 /// path-separator boundary so similarly prefixed directories do not match.
@@ -856,6 +960,10 @@ fn isPathInDir(dir: []const u8, path: []const u8) bool {
     if (dir.len == 0 or !std.mem.startsWith(u8, path, dir)) return false;
     if (path.len == dir.len or std.fs.path.isSep(dir[dir.len - 1])) return true;
     return std.fs.path.isSep(path[dir.len]);
+}
+
+test {
+    _ = kitty_windows;
 }
 
 test "temporary file path must be inside directory" {
@@ -871,22 +979,26 @@ test "temporary file path must be inside directory" {
     try testing.expect(!isPathInDir("/custom/tmp", "/custom/tmp-suffix/tty-graphics-protocol-image.data"));
 }
 
-test "shared memory names follow POSIX rules" {
+test "shared memory names" {
     const testing = std.testing;
 
     try testing.expect(validSharedMemoryName("/kitty", 8));
     try testing.expect(validSharedMemoryName("/1234567", 8));
+    try testing.expect(validSharedMemoryName("kitty", 8));
+    try testing.expect(validSharedMemoryName("TEAMID.group/kitty", 31));
+    try testing.expect(validSharedMemoryName("/kitty/image", 16));
 
     try testing.expect(!validSharedMemoryName("", 8));
     try testing.expect(!validSharedMemoryName("/", 8));
-    try testing.expect(!validSharedMemoryName("kitty", 8));
-    try testing.expect(!validSharedMemoryName("/kitty/image", 16));
     try testing.expect(!validSharedMemoryName("/kitty\x00image", 16));
+    try testing.expect(!validSharedMemoryName("kitty\x00image", 16));
     try testing.expect(!validSharedMemoryName("/12345678", 8));
 }
 
-test "image load rejects invalid POSIX shared memory names" {
-    if (comptime builtin.abi.isAndroid() or
+const unlimited = std.math.maxInt(usize);
+
+test "image load rejects shared memory names containing NUL" {
+    if (comptime builtin.target.abi.isAndroid() or
         builtin.target.os.tag == .windows or
         !builtin.link_libc)
     {
@@ -904,7 +1016,7 @@ test "image load rejects invalid POSIX shared memory names" {
             .height = 1,
             .image_id = 31,
         } },
-        .data = try alloc.dupe(u8, "kitty-without-leading-slash"),
+        .data = try alloc.dupe(u8, "/kitty\x00image"),
     };
     defer cmd.deinit(alloc);
 
@@ -914,8 +1026,96 @@ test "image load rejects invalid POSIX shared memory names" {
             .file = false,
             .temporary_file = .disabled,
             .shared_memory = true,
-        }),
+        }, unlimited),
     );
+}
+
+test "image load accepts shared memory names without a leading slash" {
+    if (comptime builtin.target.abi.isAndroid() or
+        builtin.target.os.tag == .windows or
+        !builtin.link_libc)
+    {
+        return error.SkipZigTest;
+    }
+
+    // FreeBSD's shm_open rejects names without a leading slash with
+    // EINVAL, so there is no such object for us to load.
+    if (comptime builtin.target.os.tag == .freebsd) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Sandboxed macOS apps can only create names of this form. The pid
+    // keeps concurrent test runs apart; Darwin limits names to 31 bytes.
+    var buf: [32]u8 = undefined;
+    const name = try std.fmt.bufPrintSentinel(&buf, "{s}{d}", .{
+        if (comptime builtin.target.os.tag.isDarwin())
+            "ghostty.test/shm-"
+        else
+            "ghostty-test-shm-",
+        std.c.getpid(),
+    }, 0);
+    const data = "\x01\x02\x03";
+
+    const fd = std.c.shm_open(
+        name,
+        @as(c_int, @bitCast(std.c.O{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true })),
+        @as(std.c.mode_t, 0o600),
+    );
+    switch (std.posix.errno(fd)) {
+        .SUCCESS => {},
+        .ACCES, .PERM, .NOSYS => return error.SkipZigTest,
+        else => |err| {
+            log.warn("unable to create shared memory {s}: {}", .{ name, err });
+            return error.TestUnexpectedResult;
+        },
+    }
+    defer _ = std.c.close(fd);
+    defer _ = std.c.shm_unlink(name);
+    try testing.expectEqual(0, std.c.ftruncate(fd, data.len));
+    {
+        // macOS does not support write(2) on shared memory, so map it.
+        const map = try std.posix.mmap(
+            null,
+            data.len,
+            .{ .READ = true, .WRITE = true },
+            std.c.MAP{ .TYPE = .SHARED },
+            fd,
+            0,
+        );
+        defer std.posix.munmap(map);
+        @memcpy(map[0..data.len], data);
+    }
+
+    var cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .rgb,
+            .medium = .shared_memory,
+            .width = 1,
+            .height = 1,
+            .image_id = 31,
+        } },
+        .data = try alloc.dupe(u8, name),
+    };
+    defer cmd.deinit(alloc);
+
+    var loading = try LoadingImage.init(testing.io, alloc, &cmd, .{
+        .file = false,
+        .temporary_file = .disabled,
+        .shared_memory = true,
+    }, unlimited);
+    defer loading.deinit(alloc);
+    try testing.expectEqualSlices(u8, data, loading.data.items);
+
+    // The terminal must unlink the object after reading it. fstat can't
+    // tell us this since macOS always reports st_nlink 0 for shared memory.
+    const reopened = std.c.shm_open(
+        name,
+        @as(c_int, @bitCast(std.c.O{ .ACCMODE = .RDONLY })),
+        @as(std.c.mode_t, 0),
+    );
+    if (reopened >= 0) _ = std.c.close(reopened);
+    try testing.expectEqual(std.posix.E.NOENT, std.posix.errno(reopened));
 }
 
 test "shared memory range with offset and size" {
@@ -929,6 +1129,7 @@ test "shared memory range with offset and size" {
         },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = 3,
     };
 
     const explicit = try loading.sharedMemoryRange(.{
@@ -943,6 +1144,7 @@ test "shared memory range with offset and size" {
     }, 5);
     try testing.expectEqual(@as(usize, 2), implicit.start);
     try testing.expectEqual(@as(usize, 5), implicit.end);
+    try testing.expectError(error.OutOfMemory, loading.sharedMemoryRange(.{ .size = 4 }, 5));
 }
 
 test "shared memory range rejects out of bounds offset" {
@@ -954,6 +1156,7 @@ test "shared memory range rejects out of bounds offset" {
         },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = unlimited,
     };
 
     try std.testing.expectError(
@@ -971,6 +1174,7 @@ test "shared memory range validates dimensions before multiplication" {
         },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = unlimited,
     };
 
     try std.testing.expectError(
@@ -997,7 +1201,7 @@ test "image load with invalid RGB data" {
         .data = try alloc.dupe(u8, "AAAA"),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 }
 
@@ -1016,7 +1220,7 @@ test "image load with image too wide" {
         .data = try alloc.dupe(u8, "AAAA"),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     try testing.expectError(error.DimensionsTooLarge, loading.complete(alloc));
 }
@@ -1036,7 +1240,7 @@ test "image load with image too tall" {
         .data = try alloc.dupe(u8, "AAAA"),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     try testing.expectError(error.DimensionsTooLarge, loading.complete(alloc));
 }
@@ -1061,13 +1265,56 @@ test "image load: rgb, zlib compressed, direct" {
         ),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    const decoded_len = 128 * 96 * 3;
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, decoded_len - 1);
     defer loading.deinit(alloc);
+
+    var failing: testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, loading.complete(failing.allocator()));
+    try testing.expect(!failing.has_induced_failure);
+
+    loading.storage_limit = decoded_len;
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
 
     // should be decompressed
     try testing.expect(img.compression == .none);
+}
+
+// Regression test for #15513. This stream was made by zlib-rs at its
+// fastest level and inflates to more than the 64 KiB deflate window. Zig
+// 0.15's std.compress.flate reached unreachable code in a back-reference
+// once its window was full, which crashed release builds.
+test "image load: rgba, zlib compressed, inflates past the deflate window" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .rgba,
+            .medium = .direct,
+            .compression = .zlib_deflate,
+            .height = 65,
+            .width = 256,
+            .image_id = 31,
+        } },
+        .data = try alloc.dupe(
+            u8,
+            @embedFile("testdata/image-rgba-zlib_deflate-256x65-2147483647-raw.data"),
+        ),
+    };
+    defer cmd.deinit(alloc);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
+    defer loading.deinit(alloc);
+    var img = try loading.complete(alloc);
+    defer img.deinit(alloc);
+
+    // Every pixel is opaque white.
+    try testing.expect(img.compression == .none);
+    const bytes = img.data.bytes().?;
+    try testing.expectEqual(@as(usize, 256 * 65 * 4), bytes.len);
+    for (bytes) |b| try testing.expectEqual(@as(u8, 0xFF), b);
 }
 
 test "image load: rgb, not compressed, direct" {
@@ -1090,7 +1337,7 @@ test "image load: rgb, not compressed, direct" {
         ),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -1120,7 +1367,7 @@ test "image load: rgb, zlib compressed, direct, chunked" {
         .data = try alloc.dupe(u8, data[0..1024]),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 
     // Read our remaining chunks
@@ -1157,7 +1404,7 @@ test "image load: rgb, zlib compressed, direct, chunked with zero initial chunk"
         } },
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 
     // Read our remaining chunks
@@ -1187,7 +1434,7 @@ test "image load: temporary file without correct path" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1202,12 +1449,13 @@ test "image load: temporary file without correct path" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    var dir_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dir_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectError(error.TemporaryFileNotNamedCorrectly, LoadingImage.init(
         io,
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        unlimited,
     ));
 
     // Temporary file should still be there
@@ -1236,10 +1484,18 @@ test "image load: temporary file outside directory prefix is rejected" {
         .data = data,
     });
 
-    var trusted_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var trusted_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const trusted_path = trusted_path_buf[0..try trusted_dir.realPath(io, &trusted_path_buf)];
-    var outside_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var outside_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const outside_path = outside_path_buf[0..try outside_dir.realPathFile(io, filename, &outside_path_buf)];
+
+    // A file in a built-in temporary directory is accepted whatever the
+    // configured directory is. testing.tmpDir is under the working
+    // directory, so when the tests run from under /tmp (as some package
+    // builds do) the "outside" file is not outside at all.
+    for (builtin_temp_dirs) |builtin_dir| {
+        if (isPathInDir(builtin_dir, outside_path)) return error.SkipZigTest;
+    }
 
     var cmd: command.Command = .{
         .control = .{ .transmit = .{
@@ -1255,11 +1511,62 @@ test "image load: temporary file outside directory prefix is rejected" {
     defer cmd.deinit(alloc);
     try testing.expectError(
         error.TemporaryFileNotInTempDir,
-        LoadingImage.init(io, alloc, &cmd, .allWithTempDir(trusted_path)),
+        LoadingImage.init(io, alloc, &cmd, .allWithTempDir(trusted_path), unlimited),
     );
 
     // Rejection must happen before temporary-file cleanup is armed.
     try outside_dir.access(io, filename, .{});
+}
+
+test "image load: temporary file in /tmp on macOS" {
+    // /tmp is a symlink to /private/tmp on macOS, so the canonical path
+    // of a file in it does not start with /tmp.
+    if (builtin.target.os.tag != .macos) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The configured temporary directory does not contain /tmp, so the
+    // file can only be accepted through the /tmp root.
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var dir_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_path_buf[0..try tmp_dir.dir.realPath(io, &dir_path_buf)];
+
+    const path = try std.fmt.allocPrint(
+        alloc,
+        "/tmp/ghostty-test-{s}-tty-graphics-protocol-image.data",
+        .{tmp_dir.sub_path},
+    );
+    defer alloc.free(path);
+    const data = @embedFile("testdata/image-rgb-none-20x15-2147483647-raw.data");
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+
+    var cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .rgb,
+            .medium = .temporary_file,
+            .compression = .none,
+            .width = 20,
+            .height = 15,
+            .image_id = 31,
+        } },
+        .data = try alloc.dupe(u8, path),
+    };
+    defer cmd.deinit(alloc);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path), unlimited);
+    defer loading.deinit(alloc);
+    var img = try loading.complete(alloc);
+    defer img.deinit(alloc);
+    try testing.expect(img.compression == .none);
+
+    // Temporary file should be gone
+    try testing.expectError(
+        error.FileNotFound,
+        std.Io.Dir.cwd().access(io, path, .{}),
+    );
 }
 
 test "image load: rgb, not compressed, temporary file" {
@@ -1275,7 +1582,7 @@ test "image load: rgb, not compressed, temporary file" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "tty-graphics-protocol-image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1290,12 +1597,13 @@ test "image load: rgb, not compressed, temporary file" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    var dir_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dir_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var loading = try LoadingImage.init(
         io,
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        unlimited,
     );
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
@@ -1319,7 +1627,7 @@ test "image load: rgb, not compressed, regular file" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1334,12 +1642,13 @@ test "image load: rgb, not compressed, regular file" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    var dir_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dir_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var loading = try LoadingImage.init(
         io,
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        unlimited,
     );
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
@@ -1360,7 +1669,7 @@ test "image load: regular file size reads exactly requested bytes" {
         .data = &.{ 1, 2, 3, 4, 5, 6 },
     });
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = path_buf[0..try tmp_dir.dir.realPathFile(
         io,
         "image.data",
@@ -1368,11 +1677,13 @@ test "image load: regular file size reads exactly requested bytes" {
     )];
 
     const cases = [_]struct {
+        size: u32,
         offset: u32,
         expected: [3]u8,
     }{
-        .{ .offset = 0, .expected = .{ 1, 2, 3 } },
-        .{ .offset = 3, .expected = .{ 4, 5, 6 } },
+        .{ .size = 3, .offset = 0, .expected = .{ 1, 2, 3 } },
+        .{ .size = 3, .offset = 3, .expected = .{ 4, 5, 6 } },
+        .{ .size = 0, .offset = 3, .expected = .{ 4, 5, 6 } },
     };
     for (cases) |case| {
         var cmd: command.Command = .{
@@ -1381,7 +1692,7 @@ test "image load: regular file size reads exactly requested bytes" {
                 .medium = .file,
                 .width = 1,
                 .height = 1,
-                .size = 3,
+                .size = case.size,
                 .offset = case.offset,
                 .image_id = 31,
             } },
@@ -1389,11 +1700,10 @@ test "image load: regular file size reads exactly requested bytes" {
         };
         defer cmd.deinit(alloc);
 
-        var loading = try LoadingImage.init(io, alloc, &cmd, .{
-            .file = true,
-            .temporary_file = .disabled,
-            .shared_memory = false,
-        });
+        var limits: LoadingImage.Limits = .direct;
+        limits.file = true;
+        try testing.expectError(error.OutOfMemory, LoadingImage.init(io, alloc, &cmd, limits, 2));
+        var loading = try LoadingImage.init(io, alloc, &cmd, limits, 3);
         defer loading.deinit(alloc);
         var img = try loading.complete(alloc);
         defer img.deinit(alloc);
@@ -1414,7 +1724,7 @@ test "image load: regular file size rejects short data" {
         .data = &.{ 1, 2 },
     });
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = path_buf[0..try tmp_dir.dir.realPathFile(
         io,
         "image.data",
@@ -1439,7 +1749,7 @@ test "image load: regular file size rejects short data" {
             .file = true,
             .temporary_file = .disabled,
             .shared_memory = false,
-        }),
+        }, unlimited),
     );
 }
 
@@ -1465,8 +1775,7 @@ test "image load: rgb, not compressed, relative regular file" {
             .height = 15,
             .image_id = 31,
         } },
-        .data = try std.fmt.allocPrint(
-            alloc,
+        .data = try alloc.print(
             ".zig-cache/tmp/{s}/image.data",
             .{tmp_dir.sub_path},
         ),
@@ -1476,7 +1785,7 @@ test "image load: rgb, not compressed, relative regular file" {
         .file = true,
         .temporary_file = .disabled,
         .shared_memory = false,
-    });
+    }, unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -1484,7 +1793,7 @@ test "image load: rgb, not compressed, relative regular file" {
 }
 
 test "image load: blocklist applies to opened file after symlink swap" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const testing = std.testing;
     const io = testing.io;
@@ -1503,7 +1812,7 @@ test "image load: blocklist applies to opened file after symlink swap" {
     defer blocked_file.close(io);
     try tmp_dir.dir.symLinkAtomic(io, "safe.data", "image.data", .{});
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectError(
         error.InvalidData,
         LoadingImage.validatedFilePath(io, blocked_file, &path_buf),
@@ -1514,6 +1823,327 @@ test "image load: blocklist applies to opened file after symlink swap" {
     const safe_file = try tmp_dir.dir.openFile(io, "image.data", .{});
     defer safe_file.close(io);
     _ = try LoadingImage.validatedFilePath(io, safe_file, &path_buf);
+}
+
+test "image load: windows UNC path is rejected before open" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // Opening a UNC path would resolve the host name and authenticate to
+    // it over SMB, so the rejection has to happen on the raw path. The
+    // host name is in the reserved .invalid TLD so it can never resolve.
+    const paths = [_][]const u8{
+        "\\\\nonexistent-host.invalid\\share\\tty-graphics-protocol-image.data",
+        "//nonexistent-host.invalid/share/tty-graphics-protocol-image.data",
+        "\\\\?\\UNC\\nonexistent-host.invalid\\share\\image.data",
+    };
+    for (paths) |path| {
+        var cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = .file,
+                .compression = .none,
+                .width = 20,
+                .height = 15,
+                .image_id = 31,
+            } },
+            .data = try alloc.dupe(u8, path),
+        };
+        defer cmd.deinit(alloc);
+        try testing.expectError(
+            error.InvalidData,
+            LoadingImage.init(io, alloc, &cmd, .{
+                .file = true,
+                .temporary_file = .disabled,
+                .shared_memory = false,
+            }, unlimited),
+        );
+    }
+}
+
+test "image load: windows device namespace paths are rejected before open" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const filename = "tty-graphics-protocol-image.data";
+    const data = @embedFile("testdata/image-rgb-none-20x15-2147483647-raw.data");
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = filename, .data = data });
+
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp_dir.dir.realPath(io, &dir_buf)];
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const real_path = path_buf[0..try tmp_dir.dir.realPathFile(io, filename, &path_buf)];
+
+    // The verbatim, local device and NT namespace spellings all resolve
+    // to the same real file, so rejecting them proves the check runs on
+    // the raw path rather than on the canonical one.
+    const prefixes = [_][]const u8{ "\\\\?\\", "\\\\.\\", "\\??\\" };
+    for (prefixes) |prefix| {
+        const path = try std.mem.concat(alloc, u8, &.{ prefix, real_path });
+        defer alloc.free(path);
+
+        const mediums = [_]command.Transmission.Medium{ .file, .temporary_file };
+        for (mediums) |medium| {
+            var cmd: command.Command = .{
+                .control = .{ .transmit = .{
+                    .format = .rgb,
+                    .medium = medium,
+                    .compression = .none,
+                    .width = 20,
+                    .height = 15,
+                    .image_id = 31,
+                } },
+                .data = try alloc.dupe(u8, path),
+            };
+            defer cmd.deinit(alloc);
+            try testing.expectError(
+                error.InvalidData,
+                LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path), unlimited),
+            );
+        }
+    }
+
+    // A named pipe reached through the local device namespace.
+    {
+        var cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = .file,
+                .compression = .none,
+                .width = 20,
+                .height = 15,
+                .image_id = 31,
+            } },
+            .data = try alloc.dupe(u8, "\\\\.\\pipe\\ghostty-kitty-graphics-test"),
+        };
+        defer cmd.deinit(alloc);
+        try testing.expectError(
+            error.InvalidData,
+            LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path), unlimited),
+        );
+    }
+
+    // Nothing above reached the temporary file deletion.
+    try tmp_dir.dir.access(io, filename, .{});
+}
+
+test "image load: windows reserved device names are rejected before open" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp_dir.dir.realPath(io, &dir_buf)];
+
+    const names = [_][]const u8{ "CON", "NUL.data", "com1", "LPT9.png", "AUX", "PRN." };
+    for (names) |name| {
+        const path = try std.fs.path.join(alloc, &.{ dir_path, name });
+        defer alloc.free(path);
+
+        var cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = .file,
+                .compression = .none,
+                .width = 20,
+                .height = 15,
+                .image_id = 31,
+            } },
+            .data = try alloc.dupe(u8, path),
+        };
+        defer cmd.deinit(alloc);
+        try testing.expectError(
+            error.InvalidData,
+            LoadingImage.init(io, alloc, &cmd, .{
+                .file = true,
+                .temporary_file = .disabled,
+                .shared_memory = false,
+            }, unlimited),
+        );
+    }
+}
+
+test "image load: windows local file accepted in forward slash and upper case spellings" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const filename = "image.data";
+    const data = @embedFile("testdata/image-rgb-none-20x15-2147483647-raw.data");
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = filename, .data = data });
+
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const real_path = path_buf[0..try tmp_dir.dir.realPathFile(io, filename, &path_buf)];
+
+    // Both spellings open the same file; the canonical path the checks
+    // see is the backslash, on-disk case form either way.
+    const forward = try alloc.dupe(u8, real_path);
+    defer alloc.free(forward);
+    std.mem.replaceScalar(u8, forward, '\\', '/');
+    const upper = try alloc.dupe(u8, real_path);
+    defer alloc.free(upper);
+    _ = std.ascii.upperString(upper, real_path);
+
+    const spellings = [_][]const u8{ forward, upper };
+    for (spellings) |path| {
+        var cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = .file,
+                .compression = .none,
+                .width = 20,
+                .height = 15,
+                .image_id = 31,
+            } },
+            .data = try alloc.dupe(u8, path),
+        };
+        defer cmd.deinit(alloc);
+        var loading = try LoadingImage.init(io, alloc, &cmd, .{
+            .file = true,
+            .temporary_file = .disabled,
+            .shared_memory = false,
+        }, unlimited);
+        defer loading.deinit(alloc);
+        var img = try loading.complete(alloc);
+        defer img.deinit(alloc);
+        try testing.expect(img.compression == .none);
+    }
+
+    try tmp_dir.dir.access(io, filename, .{});
+}
+
+test "image load: windows temporary file with differently spelled directory" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const filename = "tty-graphics-protocol-image.data";
+    const data = @embedFile("testdata/image-rgb-none-20x15-2147483647-raw.data");
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = filename, .data = data });
+
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp_dir.dir.realPath(io, &dir_buf)];
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const real_path = path_buf[0..try tmp_dir.dir.realPathFile(io, filename, &path_buf)];
+
+    // Hosts hand over GetTempPath output, which regularly differs from
+    // the canonical path in case (`C:\WINDOWS\TEMP\`), so the directory
+    // prefix check only passes through the real-path fallback.
+    const dir_upper = try alloc.dupe(u8, dir_path);
+    defer alloc.free(dir_upper);
+    _ = std.ascii.upperString(dir_upper, dir_path);
+    const path_upper = try alloc.dupe(u8, real_path);
+    defer alloc.free(path_upper);
+    _ = std.ascii.upperString(path_upper, real_path);
+    try testing.expect(!isPathInDir(dir_upper, real_path) or
+        std.mem.eql(u8, dir_upper, dir_path));
+
+    var cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .rgb,
+            .medium = .temporary_file,
+            .compression = .none,
+            .width = 20,
+            .height = 15,
+            .image_id = 31,
+        } },
+        .data = try alloc.dupe(u8, path_upper),
+    };
+    defer cmd.deinit(alloc);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_upper), unlimited);
+    defer loading.deinit(alloc);
+    var img = try loading.complete(alloc);
+    defer img.deinit(alloc);
+    try testing.expect(img.compression == .none);
+
+    // Temporary file should be gone
+    try testing.expectError(error.FileNotFound, tmp_dir.dir.access(io, filename, .{}));
+}
+
+test "image load: windows canonical path check accepts a local file opened through a device spelling" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const filename = "image.data";
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = filename, .data = "safe" });
+
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const real_path = path_buf[0..try tmp_dir.dir.realPathFile(io, filename, &path_buf)];
+
+    // readFile refuses this spelling before the open, but the post-open
+    // check works from the canonical path and so does not care how the
+    // file was reached: `\\.\C:\...` canonicalizes back to `C:\...`.
+    const device_path = try std.mem.concat(alloc, u8, &.{ "\\\\.\\", real_path });
+    defer alloc.free(device_path);
+    const file = try std.Io.Dir.cwd().openFile(io, device_path, .{});
+    defer file.close(io);
+
+    const canon_buf = try alloc.alloc(u8, std.Io.Dir.max_path_bytes);
+    defer alloc.free(canon_buf);
+    const canon = try LoadingImage.validatedFilePath(io, file, canon_buf);
+    try testing.expectEqualStrings(real_path, canon);
+}
+
+test "image load: windows canonical path check rejects a file reached through a UNC share" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const filename = "image.data";
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = filename, .data = "safe" });
+
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const real_path = path_buf[0..try tmp_dir.dir.realPathFile(io, filename, &path_buf)];
+    try testing.expect(kitty_windows.isDriveAbsolute(real_path));
+
+    // Reach the same local file through the loopback administrative
+    // share, which is how a junction or symlink into a share would look
+    // to the post-open check. The share needs the server service and an
+    // administrative token, so the test is skipped when the open fails.
+    const unc_path = try alloc.print(
+        "\\\\localhost\\{c}$\\{s}",
+        .{ real_path[0], real_path[3..] },
+    );
+    defer alloc.free(unc_path);
+    const file = std.Io.Dir.cwd().openFile(io, unc_path, .{}) catch
+        return error.SkipZigTest;
+    defer file.close(io);
+
+    const canon_buf = try alloc.alloc(u8, std.Io.Dir.max_path_bytes);
+    defer alloc.free(canon_buf);
+    try testing.expectError(
+        error.NotDriveAbsolute,
+        LoadingImage.validatedFilePath(io, file, canon_buf),
+    );
 }
 
 test "image load: png, not compressed, regular file" {
@@ -1531,7 +2161,7 @@ test "image load: png, not compressed, regular file" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "tty-graphics-protocol-image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1546,12 +2176,13 @@ test "image load: png, not compressed, regular file" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    var dir_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dir_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var loading = try LoadingImage.init(
         io,
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        50 * 76 * 4,
     );
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
@@ -1559,6 +2190,79 @@ test "image load: png, not compressed, regular file" {
     try testing.expect(img.compression == .none);
     try testing.expect(img.format == .rgba);
     try tmp_dir.dir.access(testing.io, path, .{});
+}
+
+test "image load: png, zlib compressed, direct" {
+    if (sys.decode_png == null) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    const data = @embedFile("testdata/image-png-zlib_deflate-50x76-2147483647-raw.data");
+
+    var cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .png,
+            .medium = .direct,
+            .compression = .zlib_deflate,
+            .image_id = 31,
+        } },
+        .data = try alloc.dupe(u8, data),
+    };
+    defer cmd.deinit(alloc);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
+    defer loading.deinit(alloc);
+    var img = try loading.complete(alloc);
+    defer img.deinit(alloc);
+
+    try testing.expectEqual(command.Transmission.Compression.none, img.compression);
+    try testing.expectEqual(command.Transmission.Format.rgba, img.format);
+    try testing.expectEqual(@as(u32, 50), img.width);
+    try testing.expectEqual(@as(u32, 76), img.height);
+}
+
+test "image load: compressed png may not inflate past the storage limit" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const cmd: command.Command = .{
+        .control = .{ .transmit = .{ .format = .png, .compression = .zlib_deflate } },
+        .data = @embedFile("testdata/image-rgba-zlib_deflate-256x65-2147483647-raw.data"),
+    };
+    var loading = try LoadingImage.init(testing.io, alloc, &cmd, .direct, 1024);
+    defer loading.deinit(alloc);
+    try testing.expectError(error.OutOfMemory, loading.complete(alloc));
+}
+
+test "image load: png decoder is not called for invalid or too large images" {
+    const testing = std.testing;
+
+    const original_decode_png = sys.decode_png;
+    defer sys.decode_png = original_decode_png;
+    sys.decode_png = &struct {
+        fn decode(_: Allocator, _: []const u8) sys.DecodeError!sys.Image {
+            unreachable;
+        }
+    }.decode;
+
+    const header = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+    for ([_]struct { []const u8, anyerror }{
+        .{ header, error.InvalidData },
+        .{ &@as([24]u8, @splat(0)), error.InvalidData },
+        // A 4x4 image, which is 64 bytes decoded.
+        .{ header ++ "\x00\x00\x00\x04\x00\x00\x00\x04", error.OutOfMemory },
+        // The decoded size, 2^64 bytes, doesn't fit in a u64.
+        .{ header ++ "\x80\x00\x00\x00\x80\x00\x00\x00", error.OutOfMemory },
+    }) |case| {
+        const data, const expected_err = case;
+        const cmd: command.Command = .{
+            .control = .{ .transmit = .{ .format = .png } },
+            .data = data,
+        };
+        var loading = try LoadingImage.init(testing.io, testing.allocator, &cmd, .direct, 63);
+        defer loading.deinit(testing.allocator);
+        try testing.expectError(expected_err, loading.complete(testing.allocator));
+    }
 }
 
 test "image load: png rejects oversized decoder allocation" {
@@ -1593,8 +2297,13 @@ test "image load: png rejects oversized decoder allocation" {
         .image = .{ .format = .png },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = unlimited,
     };
     defer loading.deinit(alloc);
+    try loading.data.appendSlice(
+        testing.allocator,
+        @embedFile("testdata/image-png-none-50x76-2147483647-raw.data"),
+    );
 
     try testing.expectError(error.InvalidData, loading.complete(alloc));
     try testing.expect(!failing.has_induced_failure);
@@ -1621,7 +2330,7 @@ test "image load: png rejects oversized Wuffs image before allocation" {
         } },
         .data = &data,
     };
-    var loading = try LoadingImage.init(testing.io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(testing.io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 
     try testing.expectError(error.InvalidData, loading.complete(alloc));
@@ -1645,7 +2354,7 @@ test "limits: direct medium always allowed" {
     defer cmd.deinit(alloc);
 
     // Direct medium should work even with the most restrictive limits
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 }
 
@@ -1662,7 +2371,7 @@ test "limits: file medium blocked by limits" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1677,7 +2386,7 @@ test "limits: file medium blocked by limits" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    try testing.expectError(error.UnsupportedMedium, LoadingImage.init(io, alloc, &cmd, .direct));
+    try testing.expectError(error.UnsupportedMedium, LoadingImage.init(io, alloc, &cmd, .direct, unlimited));
 }
 
 test "limits: file medium allowed by limits" {
@@ -1693,7 +2402,7 @@ test "limits: file medium allowed by limits" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1712,7 +2421,7 @@ test "limits: file medium allowed by limits" {
         .file = true,
         .temporary_file = .disabled,
         .shared_memory = false,
-    });
+    }, unlimited);
     defer loading.deinit(alloc);
 }
 
@@ -1729,7 +2438,7 @@ test "limits: temporary file medium blocked by limits" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "tty-graphics-protocol-image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1748,7 +2457,7 @@ test "limits: temporary file medium blocked by limits" {
         .file = true,
         .temporary_file = .disabled,
         .shared_memory = true,
-    }));
+    }, unlimited));
 
     // File should still exist since we blocked before reading
     try tmp_dir.dir.access(testing.io, "tty-graphics-protocol-image.data", .{});
@@ -1767,7 +2476,7 @@ test "limits: temporary file medium allowed by limits" {
         .data = data,
     });
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp_dir.dir.realPathFile(testing.io, "tty-graphics-protocol-image.data", &buf)];
 
     var cmd: command.Command = .{
@@ -1782,7 +2491,7 @@ test "limits: temporary file medium allowed by limits" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    var dir_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dir_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var loading = try LoadingImage.init(
         io,
         alloc,
@@ -1795,6 +2504,7 @@ test "limits: temporary file medium allowed by limits" {
             },
             .shared_memory = false,
         },
+        unlimited,
     );
     defer loading.deinit(alloc);
 }

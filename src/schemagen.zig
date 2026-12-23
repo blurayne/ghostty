@@ -25,30 +25,31 @@ pub fn main(init: std.process.Init) !void {
     try out.writeAll("[\n");
 
     var first = true;
-    inline for (@typeInfo(Config).@"struct".fields) |field| {
+    const config_info = @typeInfo(Config).@"struct";
+    inline for (config_info.field_names, config_info.field_types, config_info.field_attrs) |name, Type, attrs| {
         // Skip internal fields that start with "_".
-        if (field.name[0] == '_') continue;
+        if (name[0] == '_') continue;
 
         if (!first) try out.writeAll(",\n");
         first = false;
 
         // --- type string --------------------------------------------------------
-        const type_str = comptime classifyType(field.type);
+        const type_str = comptime classifyType(Type);
 
         // --- default value ------------------------------------------------------
         // Build a default value string using the formatter.
         var default_buf: std.Io.Writer.Allocating = .init(alloc);
         defer default_buf.deinit();
-        const default_value: field.type = if (field.default_value_ptr) |ptr|
-            @as(*const field.type, @ptrCast(@alignCast(ptr))).*
+        const default_value: Type = if (attrs.default_value_ptr) |ptr|
+            @as(*const Type, @ptrCast(@alignCast(ptr))).*
         else
-            @as(field.type, undefined);
-        try formatFieldValue(field.type, default_value, &default_buf.writer);
+            @as(Type, undefined);
+        try formatFieldValue(Type, default_value, &default_buf.writer);
         const default_str = default_buf.written();
 
         // --- documentation string -----------------------------------------------
-        const docs: []const u8 = if (@hasDecl(help_strings.Config, field.name))
-            @field(help_strings.Config, field.name)
+        const docs: []const u8 = if (@hasDecl(help_strings.Config, name))
+            @field(help_strings.Config, name)
         else
             "";
 
@@ -56,13 +57,13 @@ pub fn main(init: std.process.Init) !void {
         const since_version: ?[]const u8 = extractSinceVersion(docs);
 
         // --- deprecated ---------------------------------------------------------
-        const deprecated: bool = comptime isDeprecated(field.name);
+        const deprecated: bool = comptime isDeprecated(name);
 
         // --- repeatable ---------------------------------------------------------
-        const repeatable: bool = comptime isRepeatable(field.type);
+        const repeatable: bool = comptime isRepeatable(Type);
 
         // --- allowed values -----------------------------------------------------
-        const allowed_values: ?[]const [:0]const u8 = comptime buildAllowedValues(field.type);
+        const allowed_values: ?[]const [:0]const u8 = comptime buildAllowedValues(Type);
 
         // --- platform -----------------------------------------------------------
         // Derive from doc string conventions used in Config.zig.
@@ -70,7 +71,7 @@ pub fn main(init: std.process.Init) !void {
 
         // --- emit JSON ----------------------------------------------------------
         try out.writeAll("  {\n");
-        try writeJsonString(out, "key", field.name);
+        try writeJsonString(out, "key", name);
         try out.writeAll(",\n");
         try writeJsonString(out, "type", type_str);
         try out.writeAll(",\n");
@@ -248,11 +249,11 @@ fn formatFieldValue(comptime T: type, value: T, writer: *std.Io.Writer) !void {
             } else switch (info.layout) {
                 .@"packed" => {
                     var first_flag = true;
-                    inline for (info.fields) |f| {
+                    inline for (info.field_names) |f| {
                         if (!first_flag) try writer.writeByte(',');
                         first_flag = false;
-                        if (!@field(value, f.name)) try writer.writeAll("no-");
-                        try writer.writeAll(f.name);
+                        if (!@field(value, f)) try writer.writeAll("no-");
+                        try writer.writeAll(f);
                     }
                 },
                 else => {},
@@ -347,11 +348,11 @@ fn extractSinceVersion(docs: []const u8) ?[]const u8 {
 /// Returns "gtk" if "GTK only" is present, "macos" if "macOS only" is
 /// present (case-insensitive), or "" (empty) if no platform hint is found.
 fn detectPlatform(docs: []const u8) []const u8 {
-    if (std.ascii.indexOfIgnoreCase(docs, "gtk only") != null)
+    if (std.ascii.findIgnoreCase(docs, "gtk only") != null)
         return "gtk";
-    if (std.ascii.indexOfIgnoreCase(docs, "macos only") != null or
-        std.ascii.indexOfIgnoreCase(docs, "macos-only") != null or
-        std.ascii.indexOfIgnoreCase(docs, "mac os only") != null)
+    if (std.ascii.findIgnoreCase(docs, "macos only") != null or
+        std.ascii.findIgnoreCase(docs, "macos-only") != null or
+        std.ascii.findIgnoreCase(docs, "mac os only") != null)
         return "macos";
     return "";
 }

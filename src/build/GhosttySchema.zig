@@ -82,15 +82,7 @@ pub fn init(b: *std.Build, deps: *const SharedDeps) !GhosttySchema {
     );
 
     // Aggregate step: all three installs must complete
-    const all = b.allocator.create(std.Build.Step) catch @panic("OOM");
-    all.* = std.Build.Step.init(.{
-        .id = .custom,
-        .name = "schema-all",
-        .owner = b,
-        .makeFn = struct {
-            fn make(_: *std.Build.Step, _: std.Build.Step.MakeOptions) anyerror!void {}
-        }.make,
-    });
+    const all = b.step("schema-all", "Install all schema files");
     all.dependOn(&install_json.step);
     all.dependOn(&install_sublime.step);
     all.dependOn(&install_vscode.step);

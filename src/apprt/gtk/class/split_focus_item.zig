@@ -105,8 +105,8 @@ pub const SplitFocusItem = extern struct {
         const alloc = priv.arena.allocator();
 
         priv.kind = kind;
-        priv.title = alloc.dupeZ(u8, title) catch null;
-        priv.pwd = if (pwd) |v| alloc.dupeZ(u8, v) catch null else null;
+        priv.title = alloc.dupeSentinel(u8, title, 0) catch null;
+        priv.pwd = if (pwd) |v| alloc.dupeSentinel(u8, v, 0) catch null else null;
 
         // The label the row actually shows. The kind has its own column
         // now, so it is not repeated here: every row shows its title
@@ -115,10 +115,10 @@ pub const SplitFocusItem = extern struct {
         // thing that still tells it apart; an untitled window or tab is
         // left blank, named by its column alone.
         priv.display = switch (kind) {
-            .window, .tab => alloc.dupeZ(u8, title) catch null,
+            .window, .tab => alloc.dupeSentinel(u8, title, 0) catch null,
 
             .split => if (title.len > 0)
-                alloc.dupeZ(u8, title) catch null
+                alloc.dupeSentinel(u8, title, 0) catch null
             else
                 std.fmt.allocPrintSentinel(alloc, "#{d}", .{index}, 0) catch null,
         };

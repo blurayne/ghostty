@@ -191,7 +191,7 @@ pub const SplitHeader = extern struct {
         if (priv.css_class[0] == 0) {
             const id = @atomicRmw(u32, &css_class_counter, .Add, 1, .monotonic);
             // Write "sh-custom-<id>\0" into the fixed 32-byte buffer.
-            _ = std.fmt.bufPrintZ(&priv.css_class, "sh-custom-{d}", .{id}) catch {};
+            _ = std.mem.printSentinel(&priv.css_class, "sh-custom-{d}", .{id}, 0) catch {};
         }
 
         // Default initial colors: derive from current custom state if any.
@@ -358,7 +358,7 @@ pub const SplitHeader = extern struct {
         var buf: [512]u8 = undefined;
         const font_style: []const u8 = if (colors.italic) "italic" else "normal";
         const font_weight: []const u8 = if (colors.bold) "bold" else "normal";
-        const css = std.fmt.bufPrintZ(
+        const css = std.mem.printSentinel(
             &buf,
             ".{s} {{ background-color: rgba({d},{d},{d},{d:.3}); color: rgba({d},{d},{d},{d:.3}); font-style: {s}; font-weight: {s}; }}" ++
                 " .{s} button {{ color: rgba({d},{d},{d},{d:.3}); }}",
@@ -380,6 +380,7 @@ pub const SplitHeader = extern struct {
                 @as(u8, @intFromFloat(colors.btn.f_blue * 255)),
                 colors.btn.f_alpha,
             },
+            0,
         ) catch return;
 
         // Create or reuse the per-instance CSS provider.

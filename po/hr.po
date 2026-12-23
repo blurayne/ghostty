@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: com.mitchellh.ghostty\n"
 "Report-Msgid-Bugs-To: m@mitchellh.com\n"
-"POT-Creation-Date: 2026-08-10 10:06-0500\n"
+"POT-Creation-Date: 2026-11-21 21:09-0600\n"
 "PO-Revision-Date: 2026-08-25 21:00+0200\n"
 "Last-Translator: Filip7 <filipm7@protonmail.com>\n"
 "Language-Team: Croatian <lokalizacija@linux.hr>\n"
@@ -23,95 +23,33 @@ msgstr ""
 msgid "Open in Ghostty"
 msgstr "Otvori u Ghosttyju"
 
-#: src/apprt/gtk/ui/1.0/clipboard-confirmation-dialog.blp:12
-#: src/apprt/gtk/ui/1.4/clipboard-confirmation-dialog.blp:12
-#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:197
-#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:201
-msgid "Authorize Clipboard Access"
-msgstr "Dopusti pristup međuspremniku"
-
-#: src/apprt/gtk/ui/1.0/clipboard-confirmation-dialog.blp:17
-#: src/apprt/gtk/ui/1.4/clipboard-confirmation-dialog.blp:17
-msgid "Deny"
-msgstr "Odbij"
-
-#: src/apprt/gtk/ui/1.0/clipboard-confirmation-dialog.blp:18
-#: src/apprt/gtk/ui/1.4/clipboard-confirmation-dialog.blp:18
-msgid "Allow"
-msgstr "Dopusti"
-
-#: src/apprt/gtk/ui/1.4/clipboard-confirmation-dialog.blp:92
-msgid "Remember choice for this split"
-msgstr "Zapamti izbor za ovu podjelu"
-
-#: src/apprt/gtk/ui/1.4/clipboard-confirmation-dialog.blp:93
-msgid "Reload configuration to show this prompt again"
-msgstr "Ponovno učitaj postavke za prikaz ovog upita"
-
-#: src/apprt/gtk/ui/1.2/close-confirmation-dialog.blp:7
-#: src/apprt/gtk/ui/1.5/title-dialog.blp:8
-#: src/apprt/gtk/class/application.zig:2263
-msgid "Cancel"
-msgstr "Otkaži"
-
-#: src/apprt/gtk/ui/1.2/close-confirmation-dialog.blp:8
-#: src/apprt/gtk/ui/1.2/search-overlay.blp:90
-#: src/apprt/gtk/ui/1.3/surface-child-exited.blp:17
-msgid "Close"
-msgstr "Zatvori"
-
-#: src/apprt/gtk/ui/1.2/config-errors-dialog.blp:6
-msgid "Configuration Errors"
-msgstr "Greške u postavkama"
-
-#: src/apprt/gtk/ui/1.2/config-errors-dialog.blp:8
-msgid ""
-"One or more configuration errors were found. Please review the errors below, "
-"and either reload your configuration or ignore these errors."
-msgstr ""
-"Pronađena je greška (ili više njih) u postavkama. Pregledaj niže navedene "
-"greške te ponovno učitaj postavke ili zanemari ove greške."
-
-#: src/apprt/gtk/ui/1.2/config-errors-dialog.blp:12
-msgid "Ignore"
-msgstr "Zanemari"
-
-#: src/apprt/gtk/ui/1.2/config-errors-dialog.blp:13
-#: src/apprt/gtk/ui/1.2/surface.blp:439 src/apprt/gtk/ui/1.5/window.blp:318
-msgid "Reload Configuration"
-msgstr "Ponovno učitaj postavke"
-
-#: src/apprt/gtk/ui/1.2/debug-warning.blp:7
-#: src/apprt/gtk/ui/1.3/debug-warning.blp:6
-msgid ""
-"⚠️ You're running a debug build of Ghostty! Performance will be degraded."
-msgstr "⚠️ Pokrenuta je debug verzija Ghosttyja! Performanse će biti smanjene."
-
-#: src/apprt/gtk/ui/1.5/inspector-window.blp:5
-msgid "Ghostty: Terminal Inspector"
-msgstr "Ghostty: inspektor terminala"
-
-#: src/apprt/gtk/ui/1.2/search-overlay.blp:29
+#: src/apprt/gtk/ui/1.0/search-overlay.blp:29
 msgid "Find…"
 msgstr "Pretraži…"
 
-#: src/apprt/gtk/ui/1.2/search-overlay.blp:69
+#: src/apprt/gtk/ui/1.0/search-overlay.blp:69
 msgid "Previous Match"
 msgstr "Prethodno podudaranje"
 
-#: src/apprt/gtk/ui/1.2/search-overlay.blp:79
+#: src/apprt/gtk/ui/1.0/search-overlay.blp:79
 msgid "Next Match"
 msgstr "Sljedeće podudaranje"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:7
+#: src/apprt/gtk/ui/1.0/search-overlay.blp:90
+#: src/apprt/gtk/ui/1.3/surface-child-exited.blp:17
+#: src/apprt/gtk/ui/1.5/close-confirmation-dialog.blp:7
+msgid "Close"
+msgstr "Zatvori"
+
+#: src/apprt/gtk/ui/1.0/surface.blp:6
 msgid "Oh, no."
 msgstr "O, ne."
 
-#: src/apprt/gtk/ui/1.2/surface.blp:8
+#: src/apprt/gtk/ui/1.0/surface.blp:7
 msgid "Unable to acquire an OpenGL context for rendering."
 msgstr "Neuspjelo dohvaćanje OpenGL konteksta za renderiranje."
 
-#: src/apprt/gtk/ui/1.2/surface.blp:101
+#: src/apprt/gtk/ui/1.0/surface.blp:96
 msgid ""
 "This terminal is in read-only mode. You can still view, select, and scroll "
 "through the content, but no input events will be sent to the running "
@@ -121,111 +59,206 @@ msgstr ""
 "odabirati i skrolati kroz sadržaj, no unos neće biti poslan pokrenutoj "
 "aplikaciji."
 
-#: src/apprt/gtk/ui/1.2/surface.blp:112
+#: src/apprt/gtk/ui/1.0/surface.blp:107
 msgid "Read-only"
 msgstr "Samo za čitanje"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:316 src/apprt/gtk/ui/1.5/window.blp:203
+#: src/apprt/gtk/ui/1.0/surface.blp:311 src/apprt/gtk/ui/1.4/window.blp:205
 msgid "Copy"
 msgstr "Kopiraj"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:321 src/apprt/gtk/ui/1.5/window.blp:208
+#: src/apprt/gtk/ui/1.0/surface.blp:316 src/apprt/gtk/ui/1.4/window.blp:210
 msgid "Paste"
 msgstr "Zalijepi"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:326
+#: src/apprt/gtk/ui/1.0/surface.blp:321
 msgid "Notify on Next Command Finish"
 msgstr "Obavijesti kada iduća naredba završi"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:333 src/apprt/gtk/ui/1.5/window.blp:281
+#: src/apprt/gtk/ui/1.0/surface.blp:328 src/apprt/gtk/ui/1.4/window.blp:283
 msgid "Clear"
 msgstr "Očisti"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:338 src/apprt/gtk/ui/1.5/window.blp:286
+#: src/apprt/gtk/ui/1.0/surface.blp:333 src/apprt/gtk/ui/1.4/window.blp:288
 msgid "Reset"
 msgstr "Resetiraj"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:345 src/apprt/gtk/ui/1.5/window.blp:250
+#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:252
 msgid "Split"
 msgstr "Podijeli"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:348 src/apprt/gtk/ui/1.5/window.blp:253
+#: src/apprt/gtk/ui/1.0/surface.blp:343 src/apprt/gtk/ui/1.4/window.blp:255
 msgid "Change Title…"
 msgstr "Promijeni naslov…"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:353 src/apprt/gtk/ui/1.5/window.blp:180
-#: src/apprt/gtk/ui/1.5/window.blp:258 src/input/command.zig:487
+#: src/apprt/gtk/ui/1.0/surface.blp:348 src/apprt/gtk/ui/1.4/window.blp:182
+#: src/apprt/gtk/ui/1.4/window.blp:260 src/input/command.zig:487
 msgid "Split Up"
 msgstr "Podijeli gore"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:359 src/apprt/gtk/ui/1.5/window.blp:185
-#: src/apprt/gtk/ui/1.5/window.blp:263 src/input/command.zig:492
+#: src/apprt/gtk/ui/1.0/surface.blp:354 src/apprt/gtk/ui/1.4/window.blp:187
+#: src/apprt/gtk/ui/1.4/window.blp:265 src/input/command.zig:492
 msgid "Split Down"
 msgstr "Podijeli dolje"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:365 src/apprt/gtk/ui/1.5/window.blp:190
-#: src/apprt/gtk/ui/1.5/window.blp:268 src/input/command.zig:477
+#: src/apprt/gtk/ui/1.0/surface.blp:360 src/apprt/gtk/ui/1.4/window.blp:192
+#: src/apprt/gtk/ui/1.4/window.blp:270 src/input/command.zig:477
 msgid "Split Left"
 msgstr "Podijeli lijevo"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:371 src/apprt/gtk/ui/1.5/window.blp:195
-#: src/apprt/gtk/ui/1.5/window.blp:273 src/input/command.zig:482
+#: src/apprt/gtk/ui/1.0/surface.blp:366 src/apprt/gtk/ui/1.4/window.blp:197
+#: src/apprt/gtk/ui/1.4/window.blp:275 src/input/command.zig:482
 msgid "Split Right"
 msgstr "Podijeli desno"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:377
+#: src/apprt/gtk/ui/1.0/surface.blp:372
 msgid "Close Split"
 msgstr "Zatvori podjelu"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:383
+#: src/apprt/gtk/ui/1.0/surface.blp:378
 msgid "Tab"
 msgstr "Kartica"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:386 src/apprt/gtk/ui/1.5/window.blp:232
-#: src/apprt/gtk/ui/1.5/window.blp:339 src/input/command.zig:464
+#: src/apprt/gtk/ui/1.0/surface.blp:381 src/apprt/gtk/ui/1.4/window.blp:234
+#: src/apprt/gtk/ui/1.4/window.blp:341 src/input/command.zig:464
 msgid "Change Tab Title…"
 msgstr "Promijeni naslov kartice…"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:391 src/apprt/gtk/ui/1.5/window.blp:60
-#: src/apprt/gtk/ui/1.5/window.blp:110 src/apprt/gtk/ui/1.5/window.blp:237
+#: src/apprt/gtk/ui/1.0/surface.blp:386 src/apprt/gtk/ui/1.4/window.blp:61
+#: src/apprt/gtk/ui/1.4/window.blp:112 src/apprt/gtk/ui/1.4/window.blp:239
 #: src/input/command.zig:427
 msgid "New Tab"
 msgstr "Nova kartica"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:396 src/apprt/gtk/ui/1.5/window.blp:242
-#: src/input/command.zig:613
+#: src/apprt/gtk/ui/1.0/surface.blp:391 src/apprt/gtk/ui/1.4/window.blp:244
+#: src/input/command.zig:636
 msgid "Close Tab"
 msgstr "Zatvori karticu"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:403
+#: src/apprt/gtk/ui/1.0/surface.blp:398
 msgid "Window"
 msgstr "Prozor"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:406 src/apprt/gtk/ui/1.5/window.blp:215
+#: src/apprt/gtk/ui/1.0/surface.blp:401 src/apprt/gtk/ui/1.4/window.blp:217
 msgid "Change Window Title…"
 msgstr "Promijeni naslov prozora…"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:411 src/apprt/gtk/ui/1.5/window.blp:220
+#: src/apprt/gtk/ui/1.0/surface.blp:406 src/apprt/gtk/ui/1.4/window.blp:222
 #: src/input/command.zig:421
 msgid "New Window"
 msgstr "Novi prozor"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:416 src/apprt/gtk/ui/1.5/window.blp:225
-#: src/input/command.zig:630
+#: src/apprt/gtk/ui/1.0/surface.blp:411 src/apprt/gtk/ui/1.4/window.blp:227
+#: src/input/command.zig:653
 msgid "Close Window"
 msgstr "Zatvori prozor"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:424 src/apprt/gtk/ui/1.5/window.blp:303
+#: src/apprt/gtk/ui/1.0/surface.blp:419 src/apprt/gtk/ui/1.4/window.blp:305
 msgid "Config"
 msgstr "Postavke"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:427 src/apprt/gtk/ui/1.5/window.blp:306
+#: src/apprt/gtk/ui/1.0/surface.blp:422 src/apprt/gtk/ui/1.4/window.blp:308
 msgid "Open Configuration in OS Editor"
 msgstr "Otvori postavke u uređivaču teksta OS-a"
 
-#: src/apprt/gtk/ui/1.2/surface.blp:433 src/apprt/gtk/ui/1.5/window.blp:312
+#: src/apprt/gtk/ui/1.0/surface.blp:428 src/apprt/gtk/ui/1.4/window.blp:314
 msgid "Open Configuration in New Window"
 msgstr "Otvori postavke u novom prozoru"
+
+#: src/apprt/gtk/ui/1.0/surface.blp:434 src/apprt/gtk/ui/1.4/window.blp:320
+#: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:12
+msgid "Reload Configuration"
+msgstr "Ponovno učitaj postavke"
+
+#: src/apprt/gtk/ui/1.3/debug-warning.blp:6
+msgid ""
+"⚠️ You're running a debug build of Ghostty! Performance will be degraded."
+msgstr "⚠️ Pokrenuta je debug verzija Ghosttyja! Performanse će biti smanjene."
+
+#: src/apprt/gtk/ui/1.4/inspector-window.blp:5
+msgid "Ghostty: Terminal Inspector"
+msgstr "Ghostty: inspektor terminala"
+
+#: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
+msgid "New Split"
+msgstr "Nova podjela"
+
+#: src/apprt/gtk/ui/1.4/window.blp:72 src/apprt/gtk/ui/1.4/window.blp:131
+msgid "View Open Tabs"
+msgstr "Pregledaj otvorene kartice"
+
+#: src/apprt/gtk/ui/1.4/window.blp:82 src/apprt/gtk/ui/1.4/window.blp:145
+msgid "Main Menu"
+msgstr "Glavni izbornik"
+
+#: src/apprt/gtk/ui/1.4/window.blp:295
+msgid "Command Palette"
+msgstr "Paleta naredbi"
+
+#: src/apprt/gtk/ui/1.4/window.blp:300
+msgid "Terminal Inspector"
+msgstr "Inspektor terminala"
+
+#: src/apprt/gtk/ui/1.4/window.blp:328
+msgid "About Ghostty"
+msgstr "O Ghosttyju"
+
+#: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
+msgid "Quit"
+msgstr "Izađi"
+
+#: src/apprt/gtk/ui/1.4/window.blp:346
+msgid "Change Tab Color…"
+msgstr ""
+
+#: src/apprt/gtk/ui/1.5/clipboard-confirmation-dialog.blp:11
+#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:388
+#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:392
+msgid "Authorize Clipboard Access"
+msgstr "Dopusti pristup međuspremniku"
+
+#: src/apprt/gtk/ui/1.5/clipboard-confirmation-dialog.blp:16
+msgid "Deny"
+msgstr "Odbij"
+
+#: src/apprt/gtk/ui/1.5/clipboard-confirmation-dialog.blp:17
+msgid "Allow"
+msgstr "Dopusti"
+
+#: src/apprt/gtk/ui/1.5/clipboard-confirmation-dialog.blp:107
+msgid "Remember choice for this split"
+msgstr "Zapamti izbor za ovu podjelu"
+
+#: src/apprt/gtk/ui/1.5/clipboard-confirmation-dialog.blp:108
+msgid "Reload configuration to show this prompt again"
+msgstr "Ponovno učitaj postavke za prikaz ovog upita"
+
+#: src/apprt/gtk/ui/1.5/close-confirmation-dialog.blp:6
+#: src/apprt/gtk/ui/1.5/title-dialog.blp:8
+#: src/apprt/gtk/ui/1.5/tab-color-dialog.blp:9
+#: src/apprt/gtk/class/application.zig:2182
+msgid "Cancel"
+msgstr "Otkaži"
+
+#: src/apprt/gtk/ui/1.5/command-palette.blp:17
+msgid "Execute a command…"
+msgstr "Izvrši naredbu…"
+
+#: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:5
+msgid "Configuration Errors"
+msgstr "Greške u postavkama"
+
+#: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:7
+msgid ""
+"One or more configuration errors were found. Please review the errors below, "
+"and either reload your configuration or ignore these errors."
+msgstr ""
+"Pronađena je greška (ili više njih) u postavkama. Pregledaj niže navedene "
+"greške te ponovno učitaj postavke ili zanemari ove greške."
+
+#: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:11
+msgid "Ignore"
+msgstr "Zanemari"
 
 #: src/apprt/gtk/ui/1.5/title-dialog.blp:5
 msgid "Leave blank to restore the default title."
@@ -235,71 +268,43 @@ msgstr "Ostavi prazno za povratak zadanog naslova."
 msgid "OK"
 msgstr "OK"
 
-#: src/apprt/gtk/ui/1.5/window.blp:61 src/apprt/gtk/ui/1.5/window.blp:111
-msgid "New Split"
-msgstr "Nova podjela"
+#: src/apprt/gtk/ui/1.5/tab-color-dialog.blp:5
+msgid "Tab Color"
+msgstr ""
 
-#: src/apprt/gtk/ui/1.5/window.blp:71 src/apprt/gtk/ui/1.5/window.blp:129
-msgid "View Open Tabs"
-msgstr "Pregledaj otvorene kartice"
-
-#: src/apprt/gtk/ui/1.5/window.blp:81 src/apprt/gtk/ui/1.5/window.blp:143
-msgid "Main Menu"
-msgstr "Glavni izbornik"
-
-#: src/apprt/gtk/ui/1.5/window.blp:293
-msgid "Command Palette"
-msgstr "Paleta naredbi"
-
-#: src/apprt/gtk/ui/1.5/window.blp:298
-msgid "Terminal Inspector"
-msgstr "Inspektor terminala"
-
-#: src/apprt/gtk/ui/1.5/window.blp:326 src/apprt/gtk/class/window.zig:1991
-msgid "About Ghostty"
-msgstr "O Ghosttyju"
-
-#: src/apprt/gtk/ui/1.5/window.blp:331 src/input/command.zig:702
-msgid "Quit"
-msgstr "Izađi"
-
-#: src/apprt/gtk/ui/1.5/command-palette.blp:17
-msgid "Execute a command…"
-msgstr "Izvrši naredbu…"
-
-#: src/apprt/gtk/class/application.zig:1767
+#: src/apprt/gtk/class/application.zig:1766
 msgid "The keybind was revoked by the system."
-msgstr "Tipkovni prečac je opozvan od strane sustava."
+msgstr "Sustav je opozvao tipkovni prečac."
 
-#: src/apprt/gtk/class/application.zig:1769
+#: src/apprt/gtk/class/application.zig:1768
 msgid "The keybind was denied by the system."
-msgstr "Tipkovni prečac je odbijen od strane sustava."
+msgstr "Sustav je odbio tipkovni prečac."
 
 #: src/apprt/gtk/class/application.zig:1780
 msgid "Global keybind unavailable"
 msgstr "Globalni tipkovni prečac nije dostupan"
 
-#: src/apprt/gtk/class/application.zig:2259
+#: src/apprt/gtk/class/application.zig:2178
 msgid "Export Terminal IO Events"
 msgstr "Izvezi ulazno-izlazne događaje terminala"
 
-#: src/apprt/gtk/class/application.zig:2262
+#: src/apprt/gtk/class/application.zig:2181
 msgid "Export"
 msgstr "Izvezi"
 
-#: src/apprt/gtk/class/application.zig:2783
+#: src/apprt/gtk/class/application.zig:2682
 msgid "Editing configuration file"
 msgstr "Uređivanje datoteke postavki"
 
-#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:198
+#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:389
 msgid ""
 "An application is attempting to write to the clipboard. The current "
 "clipboard contents are shown below."
 msgstr ""
 "Aplikacija pokušava pisati u međuspremnik. Trenutna vrijednost međuspremnika "
-"prikazana je niže."
+"je prikazana niže."
 
-#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:202
+#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:393
 msgid ""
 "An application is attempting to read from the clipboard. The current "
 "clipboard contents are shown below."
@@ -307,11 +312,11 @@ msgstr ""
 "Aplikacija pokušava pročitati vrijednost međuspremnika. Trenutna vrijednost "
 "međuspremnika je prikazana niže."
 
-#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:205
+#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:396
 msgid "Warning: Potentially Unsafe Paste"
 msgstr "Upozorenje: Potencijalno opasno lijepljenje"
 
-#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:206
+#: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:397
 msgid ""
 "Pasting this text into the terminal may be dangerous as it looks like some "
 "commands may be executed."
@@ -319,77 +324,125 @@ msgstr ""
 "Lijepljenje ovog teksta u terminal može biti opasno jer se čini da neke "
 "naredbe mogu biti izvršene."
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:184
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:183
 msgid "Quit Ghostty?"
 msgstr "Zatvori Ghostty?"
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:185
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:184
 msgid "Close Tab?"
 msgstr "Zatvori karticu?"
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:186
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:185
 msgid "Close Window?"
 msgstr "Zatvori prozor?"
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:187
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:186
 msgid "Close Split?"
 msgstr "Zatvori podjelu?"
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:193
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:192
 msgid "All terminal sessions will be terminated."
 msgstr "Sve sesije terminala će biti prekinute."
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:194
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:193
 msgid "All terminal sessions in this tab will be terminated."
 msgstr "Sve sesije terminala u ovoj kartici će biti prekinute."
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:195
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:194
 msgid "All terminal sessions in this window will be terminated."
 msgstr "Sve sesije terminala u ovom prozoru će biti prekinute."
 
-#: src/apprt/gtk/class/close_confirmation_dialog.zig:196
+#: src/apprt/gtk/class/close_confirmation_dialog.zig:195
 msgid "The currently running process in this split will be terminated."
 msgstr "Pokrenuti procesi u ovoj podjeli će biti prekinuti."
 
-#: src/apprt/gtk/class/surface.zig:1181
+#: src/apprt/gtk/class/command_palette.zig:693
+msgid "Untitled"
+msgstr ""
+
+#: src/apprt/gtk/class/command_palette.zig:697
+msgid "Focus"
+msgstr ""
+
+#: src/apprt/gtk/class/surface.zig:1206
 msgid "Command Finished"
 msgstr "Naredba je završena"
 
-#: src/apprt/gtk/class/surface.zig:1182
-#: src/apprt/gtk/class/surface_child_exited.zig:109
+#: src/apprt/gtk/class/surface.zig:1207
+#: src/apprt/gtk/class/surface_child_exited.zig:102
 msgid "Command Succeeded"
 msgstr "Naredba je uspjela"
 
-#: src/apprt/gtk/class/surface.zig:1183
-#: src/apprt/gtk/class/surface_child_exited.zig:113
+#: src/apprt/gtk/class/surface.zig:1208
+#: src/apprt/gtk/class/surface_child_exited.zig:106
 msgid "Command Failed"
 msgstr "Naredba nije uspjela"
 
-#: src/apprt/gtk/class/title_dialog.zig:227
+#: src/apprt/gtk/class/tab_color_dialog.zig:54
+msgid "None"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:55
+msgid "Blue"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:56
+msgid "Teal"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:57
+msgid "Green"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:58
+msgid "Yellow"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:59
+msgid "Orange"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:60
+msgid "Red"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:61
+msgid "Pink"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:62
+msgid "Purple"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:63
+msgid "Slate"
+msgstr ""
+
+#: src/apprt/gtk/class/title_dialog.zig:226
 msgid "Change Terminal Title"
 msgstr "Promijeni naslov terminala"
 
-#: src/apprt/gtk/class/title_dialog.zig:228
+#: src/apprt/gtk/class/title_dialog.zig:227
 msgid "Change Tab Title"
 msgstr "Promijeni naslov kartice"
 
-#: src/apprt/gtk/class/title_dialog.zig:229
+#: src/apprt/gtk/class/title_dialog.zig:228
 msgid "Change Window Title"
 msgstr "Promijeni naslov prozora"
 
-#: src/apprt/gtk/class/window.zig:1153
+#: src/apprt/gtk/class/window.zig:1186
 msgid "Reloaded the configuration"
 msgstr "Ponovno učitane postavke"
 
-#: src/apprt/gtk/class/window.zig:1830
+#: src/apprt/gtk/class/window.zig:1891
 msgid "Copied to clipboard"
 msgstr "Kopirano u međuspremnik"
 
-#: src/apprt/gtk/class/window.zig:1832
+#: src/apprt/gtk/class/window.zig:1893
 msgid "Cleared clipboard"
 msgstr "Očišćen međuspremnik"
 
-#: src/apprt/gtk/class/window.zig:1972
+#: src/apprt/gtk/class/window.zig:2032
 msgid "Ghostty Developers"
 msgstr "Razvijatelji Ghosttyja"
 
@@ -399,7 +452,7 @@ msgstr "Resetiraj terminal"
 
 #: src/input/command.zig:150
 msgid "Reset the terminal to a clean state."
-msgstr "Resetiraj terminal na čisto stanje."
+msgstr "Vrati terminal u izvorno stanje."
 
 #: src/input/command.zig:155
 msgid "Copy to Clipboard"
@@ -408,8 +461,7 @@ msgstr "Kopiraj u međuspremnik"
 #: src/input/command.zig:156
 msgid ""
 "Copy the selected text to the clipboard in both plain and styled formats."
-msgstr ""
-"Kopiraj odabrani tekst u međuspremnik u jednostavnom i formatiranom stilu."
+msgstr "Kopiraj odabrani sadržaj u međuspremnik kao običan i oblikovani tekst."
 
 #: src/input/command.zig:159
 msgid "Copy Selection as Plain Text to Clipboard"
@@ -441,7 +493,7 @@ msgstr "Kopiraj URL u međuspremnik"
 
 #: src/input/command.zig:174
 msgid "Copy the URL under the cursor to the clipboard."
-msgstr "Kopiraj URL ispod kursora u međuspremnik."
+msgstr "Kopiraj URL ispod pokazivača u međuspremnik."
 
 #: src/input/command.zig:179
 msgid "Copy Terminal Title to Clipboard"
@@ -452,8 +504,8 @@ msgid ""
 "Copy the terminal title to the clipboard. If the terminal title is not set "
 "this has no effect."
 msgstr ""
-"Kopiraj naslov terminala u međuspremnik. Ako naslov terminala nije postavljen "
-"ovo neće imati nikakvog učinka."
+"Kopiraj naslov terminala u međuspremnik. Nema nikakvog učinka ako naslov "
+"terminala nije postavljen."
 
 #: src/input/command.zig:185
 msgid "Paste from Clipboard"
@@ -509,7 +561,7 @@ msgstr "Prethodni rezultat pretraživanja"
 
 #: src/input/command.zig:220
 msgid "Navigate to the previous search result, if any."
-msgstr "Odi na prethodni rezultat pretraživanja, ako postoji."
+msgstr "Idi na prethodni rezultat pretraživanja, ako postoji."
 
 #: src/input/command.zig:225
 msgid "Increase Font Size"
@@ -553,43 +605,43 @@ msgstr "Odaberi sav tekst na zaslonu."
 
 #: src/input/command.zig:255
 msgid "Scroll to Top"
-msgstr "Skrolaj na vrh"
+msgstr "Pomakni se na vrh"
 
 #: src/input/command.zig:256
 msgid "Scroll to the top of the screen."
-msgstr "Skrolaj na vrh zaslona."
+msgstr "Pomakni se na vrh zaslona."
 
 #: src/input/command.zig:261
 msgid "Scroll to Bottom"
-msgstr "Skrolaj na kraj"
+msgstr "Pomakni se na dno"
 
 #: src/input/command.zig:262
 msgid "Scroll to the bottom of the screen."
-msgstr "Skrolaj na kraj zaslona."
+msgstr "Pomakni se na dno zaslona."
 
 #: src/input/command.zig:267
 msgid "Scroll to Selection"
-msgstr "Skrolaj do odabira"
+msgstr "Pomakni se do odabira"
 
 #: src/input/command.zig:268
 msgid "Scroll to the selected text."
-msgstr "Skrolaj do odabranog teksta."
+msgstr "Pomakni se do odabranog teksta."
 
 #: src/input/command.zig:273
 msgid "Scroll Page Up"
-msgstr "Skrolaj stranicu gore"
+msgstr "Pomakni za stranicu gore"
 
 #: src/input/command.zig:274
 msgid "Scroll the screen up by a page."
-msgstr "Skrolaj zaslon prema gore za stranicu."
+msgstr "Pomakni zaslon za stranicu gore."
 
 #: src/input/command.zig:279
 msgid "Scroll Page Down"
-msgstr "Skrolaj stranicu dolje"
+msgstr "Pomakni za stranicu dolje"
 
 #: src/input/command.zig:280
 msgid "Scroll the screen down by a page."
-msgstr "Pomakni zaslon prema dolje za jednu stranicu."
+msgstr "Pomakni zaslon za stranicu dolje."
 
 #: src/input/command.zig:286
 msgid "Copy Screen to Temporary File and Copy Path"
@@ -600,8 +652,8 @@ msgid ""
 "Copy the screen contents to a temporary file and copy the path to the "
 "clipboard."
 msgstr ""
-"Kopiraj sadržaj zaslona u privremenu datoteku i kopiraj putanju "
-"međuspremnika."
+"Kopiraj sadržaj zaslona u privremenu datoteku i kopiraj putanju u "
+"međuspremnik."
 
 #: src/input/command.zig:291
 msgid "Copy Screen to Temporary File and Paste Path"
@@ -619,7 +671,7 @@ msgstr "Kopiraj zaslon u privremenu datoteku i otvori."
 
 #: src/input/command.zig:297
 msgid "Copy the screen contents to a temporary file and open it."
-msgstr "Kopiraj sadržaj zaslona u privremenu datotku u otvori je."
+msgstr "Kopiraj sadržaj zaslona u privremenu datoteku i otvori je."
 
 #: src/input/command.zig:305
 msgid "Copy Screen as HTML to Temporary File and Copy Path"
@@ -630,8 +682,8 @@ msgid ""
 "Copy the screen contents as HTML to a temporary file and copy the path to "
 "the clipboard."
 msgstr ""
-"Kopiraj sadržaj zaslona u privremenu datoteku kao HTML i kopiraj putanju "
-"međuspremnika."
+"Kopiraj sadržaj zaslona u privremenu datoteku kao HTML i kopiraj putanju u "
+"međuspremnik."
 
 #: src/input/command.zig:313
 msgid "Copy Screen as HTML to Temporary File and Paste Path"
@@ -655,7 +707,8 @@ msgstr "Kopiraj sadržaj zaslona u privremenu datoteku kao HTML i otvori je."
 
 #: src/input/command.zig:330
 msgid "Copy Screen as ANSI Sequences to Temporary File and Copy Path"
-msgstr "Kopiraj zaslon u privremenu datoteku kao ANSI nizove i kopiraj putanju."
+msgstr ""
+"Kopiraj zaslon u privremenu datoteku kao ANSI nizove i kopiraj putanju."
 
 #: src/input/command.zig:331
 msgid ""
@@ -667,7 +720,8 @@ msgstr ""
 
 #: src/input/command.zig:338
 msgid "Copy Screen as ANSI Sequences to Temporary File and Paste Path"
-msgstr "Kopiraj zaslon u privremenu datoteku kao ANSI nizove i zalijepi putanju."
+msgstr ""
+"Kopiraj zaslon u privremenu datoteku kao ANSI nizove i zalijepi putanju."
 
 #: src/input/command.zig:339
 msgid ""
@@ -698,8 +752,8 @@ msgid ""
 "Copy the selection contents to a temporary file and copy the path to the "
 "clipboard."
 msgstr ""
-"Kopiraj sadržaj odabira u privremenu datoteku i kopiraj putanju "
-"međuspremnika."
+"Kopiraj sadržaj odabira u privremenu datoteku i kopiraj putanju u "
+"međuspremnik."
 
 #: src/input/command.zig:359
 msgid "Copy Selection to Temporary File and Paste Path"
@@ -710,8 +764,7 @@ msgid ""
 "Copy the selection contents to a temporary file and paste the path to the "
 "file."
 msgstr ""
-"Kopiraj sadržaj odabira u privremenu datoteku i zalijepi putanju "
-"datoteke."
+"Kopiraj sadržaj odabira u privremenu datoteku i zalijepi putanju datoteke."
 
 #: src/input/command.zig:364
 msgid "Copy Selection to Temporary File and Open"
@@ -730,8 +783,8 @@ msgid ""
 "Copy the selection contents as HTML to a temporary file and copy the path to "
 "the clipboard."
 msgstr ""
-"Kopiraj sadržaj odabira u privremenu datoteku kao HTML i kopiraj putanju "
-"međuspremnika."
+"Kopiraj sadržaj odabira u privremenu datoteku kao HTML i kopiraj putanju u "
+"međuspremnik."
 
 #: src/input/command.zig:381
 msgid "Copy Selection as HTML to Temporary File and Paste Path"
@@ -755,7 +808,8 @@ msgstr "Kopiraj sadržaj odabira u privremenu datoteku kao HTML i otvori je."
 
 #: src/input/command.zig:398
 msgid "Copy Selection as ANSI Sequences to Temporary File and Copy Path"
-msgstr "Kopiraj odabir u privremenu datoteku kao ANSI nizove i kopiraj putanju."
+msgstr ""
+"Kopiraj odabir u privremenu datoteku kao ANSI nizove i kopiraj putanju."
 
 #: src/input/command.zig:399
 msgid ""
@@ -767,7 +821,8 @@ msgstr ""
 
 #: src/input/command.zig:406
 msgid "Copy Selection as ANSI Sequences to Temporary File and Paste Path"
-msgstr "Kopiraj odabir u privremenu datoteku kao ANSI nizove i zalijepi putanju."
+msgstr ""
+"Kopiraj odabir u privremenu datoteku kao ANSI nizove i zalijepi putanju."
 
 #: src/input/command.zig:407
 msgid ""
@@ -815,11 +870,11 @@ msgstr "Pomakni trenutačnu karticu udesno."
 
 #: src/input/command.zig:446
 msgid "Move Tab to New Window"
-msgstr "Pomakni karticu u novi prozor."
+msgstr "Premjesti karticu u novi prozor."
 
 #: src/input/command.zig:447
 msgid "Move the current tab to a new window."
-msgstr "Prebaci trenutnu karticu u novi prozor"
+msgstr "Premjesti trenutnu karticu u novi prozor"
 
 #: src/input/command.zig:452
 msgid "Toggle Tab Overview"
@@ -867,7 +922,7 @@ msgstr "Fokusiraj prethodnu podjelu, ako postoji."
 
 #: src/input/command.zig:505
 msgid "Focus Split: Next"
-msgstr "Fokusiraj podjelu: sljedeće"
+msgstr "Fokusiraj podjelu: sljedeća"
 
 #: src/input/command.zig:506
 msgid "Focus the next split, if any."
@@ -875,7 +930,7 @@ msgstr "Fokusiraj sljedeću podjelu, ako postoji."
 
 #: src/input/command.zig:510
 msgid "Focus Split: Left"
-msgstr "Fokusiraj podjelu: lijevo"
+msgstr "Fokusiraj podjelu: lijeva"
 
 #: src/input/command.zig:511
 msgid "Focus the split to the left, if it exists."
@@ -883,7 +938,7 @@ msgstr "Fokusiraj lijevu podjelu, ako postoji."
 
 #: src/input/command.zig:515
 msgid "Focus Split: Right"
-msgstr "Fokusiraj podjelu: desno"
+msgstr "Fokusiraj podjelu: desna"
 
 #: src/input/command.zig:516
 msgid "Focus the split to the right, if it exists."
@@ -891,7 +946,7 @@ msgstr "Fokusiraj desnu podjelu, ako postoji."
 
 #: src/input/command.zig:520
 msgid "Focus Split: Up"
-msgstr "Fokusiraj podjelu: gore"
+msgstr "Fokusiraj podjelu: gornja"
 
 #: src/input/command.zig:521
 msgid "Focus the split above, if it exists."
@@ -899,7 +954,7 @@ msgstr "Fokusiraj gornju podjelu, ako postoji."
 
 #: src/input/command.zig:525
 msgid "Focus Split: Down"
-msgstr "Fokusiraj podjelu: dolje"
+msgstr "Fokusiraj podjelu: donja"
 
 #: src/input/command.zig:526
 msgid "Focus the split below, if it exists."
@@ -923,7 +978,7 @@ msgstr "Fokusiraj sljedeći prozor, ako postoji."
 
 #: src/input/command.zig:545
 msgid "Toggle Split Zoom"
-msgstr "Uključi/Isključi povećanje podjele"
+msgstr "Uključi/isključi povećanje podjele"
 
 #: src/input/command.zig:546
 msgid "Toggle the zoom state of the current split."
@@ -931,7 +986,7 @@ msgstr "Uključi ili isključi stanje povećanja trenutne podjele."
 
 #: src/input/command.zig:551
 msgid "Toggle Read-Only Mode"
-msgstr "Uključi/Isključi način rada samo za čitanje"
+msgstr "Uključi/isključi način rada samo za čitanje"
 
 #: src/input/command.zig:552
 msgid "Toggle read-only mode for the current surface."
@@ -951,11 +1006,11 @@ msgstr "Resetiraj veličinu prozora"
 
 #: src/input/command.zig:564
 msgid "Reset the window size to the default."
-msgstr "Resetiraj veličinu prozora na zadnu veličinu."
+msgstr "Resetiraj veličinu prozora na zadanu veličinu."
 
 #: src/input/command.zig:569
 msgid "Toggle Inspector"
-msgstr "Uključi/Isključi inspektor terminala"
+msgstr "Uključi/isključi inspektor terminala"
 
 #: src/input/command.zig:570
 msgid "Toggle the inspector."
@@ -971,11 +1026,11 @@ msgstr "Prikaži GTK inspektor."
 
 #: src/input/command.zig:581
 msgid "Show On-Screen Keyboard"
-msgstr "Pokaži tipkovnicu na zaslonu"
+msgstr "Prikaži tipkovnicu na zaslonu"
 
 #: src/input/command.zig:582
 msgid "Show the on-screen keyboard if present."
-msgstr "Pokaži tipkovnicu na zaslonu ako je prisutna."
+msgstr "Prikaži tipkovnicu na zaslonu ako je prisutna."
 
 #: src/input/command.zig:588
 msgid "Open Config Using OS editor"
@@ -991,7 +1046,8 @@ msgstr "Otvori postavke u novom prozoru terminala"
 
 #: src/input/command.zig:594
 msgid "Open the config file in a new window using $EDITOR or $VISUAL."
-msgstr "Otvori datoteku postavki u novom prozoru koristeći $EIDTOR ili $VISUAL."
+msgstr ""
+"Otvori datoteku postavki u novom prozoru koristeći $EDITOR ili $VISUAL."
 
 #: src/input/command.zig:600
 msgid "Reload Config"
@@ -1001,134 +1057,164 @@ msgstr "Ponovno učitaj postavke"
 msgid "Reload the config file."
 msgstr "Ponovno učitaj datoteku postavki."
 
-#: src/input/command.zig:606
+#: src/input/command.zig:607
+msgid "Switch to Configured Appearance"
+msgstr ""
+
+#: src/input/command.zig:608
+msgid "Use the application appearance from the configuration."
+msgstr ""
+
+#: src/input/command.zig:612
+msgid "Switch to System Appearance"
+msgstr ""
+
+#: src/input/command.zig:613
+msgid "Use the system application appearance for this session."
+msgstr ""
+
+#: src/input/command.zig:617
+msgid "Switch to Light Appearance"
+msgstr ""
+
+#: src/input/command.zig:618
+msgid "Use a light application appearance for this session."
+msgstr ""
+
+#: src/input/command.zig:622
+msgid "Switch to Dark Appearance"
+msgstr ""
+
+#: src/input/command.zig:623
+msgid "Use a dark application appearance for this session."
+msgstr ""
+
+#: src/input/command.zig:629
 msgid "Close Terminal"
 msgstr "Zatvori terminal"
 
-#: src/input/command.zig:607
+#: src/input/command.zig:630
 msgid "Close the current terminal."
 msgstr "Zatvori trenutni terminal."
 
-#: src/input/command.zig:614
+#: src/input/command.zig:637
 msgid "Close the current tab."
 msgstr "Zatvori trenutnu karticu."
 
-#: src/input/command.zig:618
+#: src/input/command.zig:641
 msgid "Close Other Tabs"
 msgstr "Zatvori ostale kartice"
 
-#: src/input/command.zig:619
+#: src/input/command.zig:642
 msgid "Close all tabs in this window except the current one."
 msgstr "Zatvori sve kartice u ovom prozoru osim trenutne."
 
-#: src/input/command.zig:623
+#: src/input/command.zig:646
 msgid "Close Tabs to the Right"
 msgstr "Zatvori sve kartice na desno"
 
-#: src/input/command.zig:624
+#: src/input/command.zig:647
 msgid "Close all tabs to the right of the current one."
 msgstr "Zatvori sve kartice desno od trenutne."
 
-#: src/input/command.zig:631
+#: src/input/command.zig:654
 msgid "Close the current window."
 msgstr "Zatvori trenutni prozor."
 
-#: src/input/command.zig:636
+#: src/input/command.zig:659
 msgid "Close All Windows"
 msgstr "Zatvori sve prozore"
 
-#: src/input/command.zig:637
+#: src/input/command.zig:660
 msgid "Close all windows."
 msgstr "Zatvori sve prozore."
 
-#: src/input/command.zig:642
+#: src/input/command.zig:665
 msgid "Toggle Maximize"
-msgstr "Uključi/Isključi maksimizaciju"
+msgstr "Uključi/isključi maksimiziranje"
 
-#: src/input/command.zig:643
+#: src/input/command.zig:666
 msgid "Toggle the maximized state of the current window."
-msgstr "Uključi ili isključi maksimizaciju trenutnog prozora."
+msgstr "Uključi ili isključi maksimiziranje trenutnog prozora."
 
-#: src/input/command.zig:648
+#: src/input/command.zig:671
 msgid "Toggle Fullscreen"
-msgstr "Uključi/Isključi puni zaslon"
+msgstr "Uključi/isključi puni zaslon"
 
-#: src/input/command.zig:649
+#: src/input/command.zig:672
 msgid "Toggle the fullscreen state of the current window."
 msgstr "Uključi ili isključi puni zaslon trenutnog prozora."
 
-#: src/input/command.zig:654
+#: src/input/command.zig:677
 msgid "Toggle Window Decorations"
-msgstr "Uključi/Isključi dekoracije prozora"
+msgstr "Uključi/isključi dekoracije prozora"
 
-#: src/input/command.zig:655
+#: src/input/command.zig:678
 msgid "Toggle the window decorations."
 msgstr "Uključi ili isključi dekoracije prozora."
 
-#: src/input/command.zig:660
+#: src/input/command.zig:683
 msgid "Toggle Float on Top"
-msgstr "Uključi/Isključi plutanje na vrhu"
+msgstr "Uključi/isključi plutanje na vrhu"
 
-#: src/input/command.zig:661
+#: src/input/command.zig:684
 msgid "Toggle the float on top state of the current window."
 msgstr "Uključi ili isključi plutanje na vrhu trenutnog prozora."
 
-#: src/input/command.zig:666
+#: src/input/command.zig:689
 msgid "Toggle Secure Input"
-msgstr "Uključi/Isključi sigurni unos"
+msgstr "Uključi/isključi sigurni unos"
 
-#: src/input/command.zig:667
+#: src/input/command.zig:690
 msgid "Toggle secure input mode."
 msgstr "Uključi ili isključi način sigurnog unosa."
 
-#: src/input/command.zig:672
+#: src/input/command.zig:695
 msgid "Toggle Mouse Reporting"
-msgstr "Uključi/Isključi obavještavanje miša"
+msgstr "Uključi/isključi obavještavanje miša"
 
-#: src/input/command.zig:673
+#: src/input/command.zig:696
 msgid "Toggle whether mouse events are reported to terminal applications."
-msgstr "Uključi ili isključi obavještava li se terminal o događajima miša."
+msgstr ""
+"Uključi ili isključi obavještava li terminal aplikacije o događajima miša."
 
-#: src/input/command.zig:678
+#: src/input/command.zig:701
 msgid "Toggle Background Opacity"
-msgstr "Uključi/Isključi prozirnost pozadine"
+msgstr "Uključi/isključi prozirnost pozadine"
 
-#: src/input/command.zig:679
+#: src/input/command.zig:702
 msgid "Toggle the background opacity of a window that started transparent."
-msgstr "Uključi ili isključi prozirnost pozadine prozora koji je započeo transparento."
+msgstr ""
+"Uključi ili isključi prozirnost pozadine prozora koji je započeo prozirno."
 
-#: src/input/command.zig:684
+#: src/input/command.zig:707
 msgid "Check for Updates"
 msgstr "Provjeri ažuriranja"
 
-#: src/input/command.zig:685
+#: src/input/command.zig:708
 msgid "Check for updates to the application."
 msgstr "Provjeri ažuriranja aplikacije."
 
-#: src/input/command.zig:690
+#: src/input/command.zig:713
 msgid "Undo"
-msgstr "Otkaži"
+msgstr "Poništi"
 
-#: src/input/command.zig:691
+#: src/input/command.zig:714
 msgid "Undo the last action."
-msgstr "Otkaži zadnju radnju."
+msgstr "Poništi zadnju radnju."
 
-#: src/input/command.zig:696
+#: src/input/command.zig:719
 msgid "Redo"
 msgstr "Ponovno odradi"
 
-#: src/input/command.zig:697
+#: src/input/command.zig:720
 msgid "Redo the last undone action."
-msgstr "Otkaži zadnju otkazanu radnju."
+msgstr "Ponovi zadnju poništenu radnju."
 
-#: src/input/command.zig:703
+#: src/input/command.zig:726
 msgid "Quit the application."
 msgstr "Izađi iz aplikacije."
 
-#: src/input/command.zig:708
-msgid "Ghostty"
-msgstr "Ghostty"
-
-#: src/input/command.zig:709
+#: src/input/command.zig:732
 msgid "Put a little Ghostty in your terminal."
 msgstr "Stavi maloga Ghosttyja u svoj terminal."
